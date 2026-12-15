@@ -1,0 +1,8 @@
+{
+  "name": "مكتب التوثيق — تسيير الودائع والصكوك والحقوق (SDC & OPN)",
+  "description": "برنامج محلي لتسيير حسابي الخزينة (SDC و OPN)، الصكوك، المطابقة، التعريفة والوصولات المفصلة في مكتب توثيق جزائري.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

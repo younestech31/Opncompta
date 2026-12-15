@@ -1,0 +1,13 @@
+{
+  "appId": "dz.notariat.treasury.opn-sdc",
+  "productName": "Notariat Treasury SDC-OPN",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "src/main/**/*",
+    "src/db/migrations/**/*"
+  ],
+  "asar": true
+}
