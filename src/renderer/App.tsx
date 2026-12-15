@@ -17,28 +17,32 @@ export default function App() {
   const [ctx, setCtx] = useState<NotaryClientContext | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTabId>('today');
-  const [operatorName, setOperatorName] = useState('الأستاذة سلمى بن عمار (الموثقة)');
+  const [operatorName, setOperatorName] = useState('الموثق');
   const [feedback, setFeedback] = useState<AppFeedback | null>(null);
+  const [persistenceError, setPersistenceError] = useState<string | null>(null);
   const [, setTick] = useState(0);
 
   const refresh = useCallback(() => setTick((n) => n + 1), []);
 
-  const boot = useCallback(async (resetDemo = false) => {
+  const boot = useCallback(async () => {
     try {
       setInitError(null);
-      const client = await initializeNotaryClient({ resetDemo });
+      const client = await initializeNotaryClient();
       setCtx(client);
-      if (resetDemo) {
-        setFeedback({ type: 'success', message: 'تمت إعادة تهيئة قاعدة البيانات التجريبية بنجاح.' });
-      }
     } catch (err) {
       setInitError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
   useEffect(() => {
-    void boot(false);
+    void boot();
   }, [boot]);
+
+  useEffect(() => {
+    const onFailure = (event: Event) => setPersistenceError(String((event as CustomEvent).detail));
+    window.addEventListener('notary-persistence-error', onFailure);
+    return () => window.removeEventListener('notary-persistence-error', onFailure);
+  }, []);
 
   const handleSuccess = useCallback((message: string) => {
     setFeedback({ type: 'success', message });
@@ -81,7 +85,8 @@ export default function App() {
   const accounts = service.getTreasuryAccounts();
   const sdcAccNo = accounts.find((a) => a.code === 'SDC')?.accountNumber ?? '';
   const opnAccNo = accounts.find((a) => a.code === 'OPN')?.accountNumber ?? '';
-  const todayIso = '2026-12-15';
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const dashboard = service.getTodayDashboard(todayIso);
   const tariff = service.getTariffVersion();
   const configTodoCount =
@@ -96,6 +101,11 @@ export default function App() {
     tariff.brackets.filter((b) => b.isConfigTodo).length;
 
   return (
+    <>
+    <div role="status" dir="rtl" className="bg-amber-100 text-amber-950 p-3 text-center font-bold">نسخة معاينة غير صالحة للإنتاج أو للعمليات والوثائق المالية الرسمية.</div>
+    {persistenceError && <div role="alert" dir="rtl" className="bg-red-800 text-white p-4 font-bold">
+      فشل الحفظ المحلي؛ العمليات اللاحقة غير مضمونة. لا تغلق الصفحة. في المتصفح فقط، صدّر بيانات المعاينة المشفرة فوراً؛ تصدير Electron متوقف. {persistenceError}
+    </div>}
     <LayoutRtl
       activeTab={activeTab}
       onSelectTab={setActiveTab}
@@ -178,7 +188,6 @@ export default function App() {
           onRefresh={refresh}
           onSuccess={handleSuccess}
           onError={handleError}
-          onResetDemo={() => boot(true)}
         />
       )}
       {activeTab === 'stubs' && (
@@ -190,5 +199,6 @@ export default function App() {
         />
       )}
     </LayoutRtl>
+    </>
   );
 }

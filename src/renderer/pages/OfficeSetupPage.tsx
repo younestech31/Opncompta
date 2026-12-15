@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { Download, Lock, Plus, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
+import { Download, Lock, Plus, ShieldCheck, Upload } from 'lucide-react';
 import { NotaryService } from '../../db/repositories/notaryService';
 import { AccountCode } from '../../domain/errors';
 import { SqliteWasmAdapter } from '../../db/adapters/sqliteWasmAdapter';
 import {
-  decryptBytesFromBrowserBackup,
   encryptBytesForBrowserBackup,
   triggerBlobDownload,
 } from '../utils/browserCryptoBackup';
@@ -16,7 +15,6 @@ interface OfficeSetupPageProps {
   onRefresh: () => void;
   onSuccess: (msg: string) => void;
   onError: (err: unknown) => void;
-  onResetDemo: () => Promise<void>;
 }
 
 export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
@@ -26,7 +24,6 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
   onRefresh,
   onSuccess,
   onError,
-  onResetDemo,
 }) => {
   const office = service.getOfficeConfig();
   const accounts = service.getTreasuryAccounts();
@@ -57,7 +54,6 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
 
   // Backup state
   const [backupPassphrase, setBackupPassphrase] = useState('');
-  const [restorePassphrase, setRestorePassphrase] = useState('');
 
   const handleSaveOffice = (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,38 +147,7 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
       const bytes = adapter.exportBytes();
       const encrypted = await encryptBytesForBrowserBackup(bytes, backupPassphrase);
       triggerBlobDownload(encrypted, `notaire-backup-${new Date().toISOString().slice(0, 10)}.notarybak`, 'application/octet-stream');
-      onSuccess('تم تصدير النسخة الاحتياطية المشفرة (AES-256-GCM) وتنزيلها محلياً.');
-    } catch (err) {
-      onError(err);
-    }
-  };
-
-  const handleRestoreBackup = async () => {
-    try {
-      if (window.notaryElectron?.isElectron) {
-        const res = await window.notaryElectron.restoreEncryptedBackup(restorePassphrase);
-        if (res.ok) {
-          onRefresh();
-          onSuccess('تمت استعادة النسخة المشفرة إلى قاعدة بيانات المكتب بنجاح.');
-        }
-        return;
-      }
-    } catch (err) {
-      onError(err);
-    }
-  };
-
-  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const raw = new Uint8Array(await file.arrayBuffer());
-      const decrypted = await decryptBytesFromBrowserBackup(raw, restorePassphrase);
-      const { saveSnapshotToIndexedDb } = await import('../../db/adapters/sqliteWasmAdapter');
-      await saveSnapshotToIndexedDb(decrypted);
-      onSuccess('تم فك تشفير النسخة واستعادتها في التخزين المحلي. سيتم تحديث الصفحة لتحميل القاعدة المستعادة.');
-      window.setTimeout(() => window.location.reload(), 600);
+      onSuccess('تم طلب تنزيل بيانات المعاينة المشفرة. تحقق من حفظ الملف؛ لا يشمل الوثائق وليس نسخة إنتاجية.');
     } catch (err) {
       onError(err);
     }
@@ -194,17 +159,12 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-900">إعداد المكتب والحسابات والنسخ المشفر</h2>
           <p className="text-xs text-slate-600 mt-1">
-            شهادتا فتح حسابي الخزينة (SDC / OPN)، وضعية الخضوع للـ TVA، دفاتر الصكوك المستقلة، والتشفير المحلي.
+            شهادتا فتح حسابي الخزينة (SDC / OPN)، وضعية الخضوع للـ TVA ودفاتر الصكوك المستقلة.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void onResetDemo()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-100"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>إعادة ضبط البيانات التجريبية</span>
-        </button>
+        <span className="text-xs text-amber-800" role="status">
+          إعادة ضبط البيانات التجريبية متوقفة لحماية البيانات الحالية؛ لا يوجد وضع تجريبي معزول بعد.
+        </span>
       </div>
 
       {/* Office & Dual Accounts Form */}
@@ -455,16 +415,16 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
 
       {/* Encryption & Backup */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <p className="text-xs text-red-800" role="alert">البرنامج للمعاينة فقط. قاعدة الواجهة غير مشفرة وغير موحدة مع قاعدة Electron، والتصدير لا يشمل الوثائق.</p>
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-teal-700" />
             <h3 className="text-sm font-bold text-slate-900">
-              3. التشفير والنسخ الاحتياطي المشفر (AES-256-GCM + SQLCipher)
+              3. تصدير بيانات المعاينة المشفرة (ليس نسخة احتياطية إنتاجية)
             </h3>
           </div>
           <span className="text-xs text-slate-600">
-            وضع قاعدة البيانات الحالي:{' '}
-            <strong className="font-mono-num text-slate-900">{office?.dbCipherMode ?? adapter.mode}</strong>
+            وضع قاعدة الواجهة: <strong className="font-mono-num text-slate-900">{adapter.mode}</strong> — لا يُثبت تشفير القاعدة
           </span>
         </div>
 
@@ -484,41 +444,20 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
             <button
               type="button"
               onClick={() => void handleExportBackup()}
+              disabled={Boolean(window.notaryElectron?.isElectron)}
+              title={window.notaryElectron?.isElectron ? 'تصدير Electron متوقف حتى توحيد القاعدة' : undefined}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>تصدير نسخة مشفرة (.notarybak)</span>
+              <span>{window.notaryElectron?.isElectron ? 'تصدير Electron متوقف مؤقتاً' : 'تصدير بيانات المعاينة (.notarybak)'}</span>
             </button>
           </div>
 
-          <div className="p-4 border border-slate-200 rounded-lg space-y-3">
-            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-              <Upload className="w-3.5 h-3.5 text-slate-600" />
-              <span>فك تشفير واستعادة نسخة</span>
+          <div className="p-4 border border-amber-300 rounded-lg space-y-3 text-amber-900" role="status">
+            <div className="font-semibold flex items-center gap-1.5">
+              <Upload className="w-3.5 h-3.5" /> الاستعادة متوقفة مؤقتاً
             </div>
-            <input
-              type="password"
-              value={restorePassphrase}
-              onChange={(e) => setRestorePassphrase(e.target.value)}
-              placeholder="عبارة مرور النسخة"
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-            />
-            {window.notaryElectron?.isElectron ? (
-              <button
-                type="button"
-                onClick={() => void handleRestoreBackup()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-medium hover:bg-slate-100"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>اختيار ملف النسخة المشفرة (.notaryenc)</span>
-              </button>
-            ) : (
-              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-medium hover:bg-slate-100 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>اختيار ملف النسخة واستعادته (.notarybak)</span>
-                <input type="file" accept=".notarybak" onChange={(e) => void handleRestoreFile(e)} className="hidden" />
-              </label>
-            )}
+            <p>لحماية البيانات الحالية لن تُستبدل أي قاعدة حتى اكتمال التحقق من النسخة والاستعادة الآمنة.</p>
           </div>
         </div>
       </div>

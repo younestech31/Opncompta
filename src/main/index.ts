@@ -3,8 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BetterSqliteAdapter } from '../db/adapters/betterSqliteAdapter';
-import { readEncryptedBackupFile, writeEncryptedBackupFile } from './backupService';
-import { renderHtmlToPdfFile } from './pdfService';
 
 let dbAdapter: BetterSqliteAdapter | null = null;
 
@@ -46,43 +44,20 @@ void app.whenReady().then(() => {
   dbAdapter = new BetterSqliteAdapter({ filePath: dbPath, sqlCipherKeyHex: cipherKeyHex });
   dbAdapter.initSchema();
 
-  ipcMain.handle('notary:print-pdf', async (_e: unknown, ...args: unknown[]) => {
-    const payload = args[0] as { htmlContent: string; suggestedFilename: string };
-    const res = await dialog.showSaveDialog({
-      defaultPath: payload.suggestedFilename,
-      filters: [{ name: 'PDF', extensions: ['pdf'] }],
-    });
-    if (res.canceled || !res.filePath) return { ok: false };
-    await renderHtmlToPdfFile(payload.htmlContent, res.filePath);
-    return { ok: true, savedPath: res.filePath };
+  // HTML/Chromium output is not an acceptable official document engine.
+  // Preserve the IPC contract but block it until an audited replacement exists.
+  ipcMain.handle('notary:print-pdf', () => {
+    throw new Error('إصدار PDF متوقف لحين توفير محرك وثائق مستقل وأرشفة مختبرة.');
   });
 
-  ipcMain.handle('notary:backup-export', async (_e: unknown, ...args: unknown[]) => {
-    const payload = args[0] as { passphrase: string };
-    if (!dbAdapter) throw new Error('DB not ready');
-    const res = await dialog.showSaveDialog({
-      defaultPath: `notary-backup-${new Date().toISOString().slice(0, 10)}.notaryenc`,
-      filters: [{ name: 'Encrypted Notary Backup', extensions: ['notaryenc'] }],
-    });
-    if (res.canceled || !res.filePath) return { ok: false };
-    writeEncryptedBackupFile(dbAdapter.exportBytes(), payload.passphrase, res.filePath);
-    dbAdapter.run(`UPDATE office_config SET last_encrypted_backup_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = 1`);
-    return { ok: true, savedPath: res.filePath };
+  // The renderer currently uses a different database. Exporting/restoring this
+  // database as if it contained the renderer's operations would risk data loss.
+  // Keep the IPC contract but fail closed until the single source is in place.
+  ipcMain.handle('notary:backup-export', () => {
+    throw new Error('النسخ عبر تطبيق سطح المكتب متوقف مؤقتاً: قاعدة الواجهة غير موحدة مع قاعدة التطبيق. لم تُنشأ نسخة.');
   });
-
-  ipcMain.handle('notary:backup-restore', async (_e: unknown, ...args: unknown[]) => {
-    const payload = args[0] as { passphrase: string };
-    const res = await dialog.showOpenDialog({
-      filters: [{ name: 'Encrypted Notary Backup', extensions: ['notaryenc'] }],
-      properties: ['openFile'],
-    });
-    if (res.canceled || res.filePaths.length === 0) return { ok: false };
-    const restoredBytes = readEncryptedBackupFile(res.filePaths[0], payload.passphrase);
-    const dbPathTarget = path.join(app.getPath('userData'), 'notary_treasury.sqlite');
-    dbAdapter?.close();
-    fs.writeFileSync(dbPathTarget, restoredBytes);
-    dbAdapter = new BetterSqliteAdapter({ filePath: dbPathTarget, sqlCipherKeyHex: cipherKeyHex });
-    return { ok: true, requiresRestart: false };
+  ipcMain.handle('notary:backup-restore', () => {
+    throw new Error('الاستعادة متوقفة مؤقتاً لحماية البيانات حتى توحيد قاعدة البيانات واختبار الاستعادة. لم تتغير البيانات.');
   });
 
   ipcMain.handle('notary:export-ctrf', async (_e: unknown, ...args: unknown[]) => {

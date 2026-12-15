@@ -1,74 +1,68 @@
 import initSqlJs, { Database as SqlJsDatabase, SqlValue } from 'sql.js';
 import { MIGRATION_0001_SQL, MIGRATION_0002_SQL } from '../migrations/sqlBundle';
 import { RunResult, SqliteDb } from '../interfaces';
+import { SnapshotQueue } from './snapshotQueue';
 
 const IDB_NAME = 'notaire_treasury_wasm_v1';
 const IDB_STORE = 'sqlite_snapshots';
 const IDB_KEY = 'active_db';
 
-async function loadFromIndexedDb(): Promise<Uint8Array | null> {
-  if (typeof indexedDB === 'undefined') return null;
-  return new Promise((resolve) => {
+// Shared by adapter snapshots and explicit snapshot writes in this renderer.
+const snapshotQueue = new SnapshotQueue();
+
+function openSnapshotStore(): Promise<IDBDatabase> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB غير متاح؛ لا يمكن حفظ البيانات المحلية.'));
+  }
+  return new Promise((resolve, reject) => {
     const req = indexedDB.open(IDB_NAME, 1);
     req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
+      if (!req.result.objectStoreNames.contains(IDB_STORE)) req.result.createObjectStore(IDB_STORE);
     };
-    req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const getReq = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      getReq.onsuccess = () => resolve(getReq.result instanceof Uint8Array ? getReq.result : null);
-      getReq.onerror = () => resolve(null);
-    };
-    req.onerror = () => resolve(null);
+    let blocked = false;
+    req.onsuccess = () => { if (blocked) req.result.close(); else resolve(req.result); };
+    req.onerror = () => reject(req.error ?? new Error('فشل فتح التخزين المحلي.'));
+    req.onblocked = () => { blocked = true; reject(new Error('فتح التخزين المحلي محجوب بنافذة أخرى.')); };
   });
+}
+
+async function loadFromIndexedDb(): Promise<Uint8Array | null> {
+  const db = await openSnapshotStore();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+      req.onsuccess = () => {
+        if (req.result === undefined) resolve(null);
+        else if (req.result instanceof Uint8Array) resolve(req.result);
+        else reject(new Error('صيغة لقطة قاعدة البيانات المخزنة غير صالحة.'));
+      };
+      req.onerror = () => reject(req.error ?? new Error('تعذرت قراءة قاعدة البيانات المحلية.'));
+      tx.onabort = () => reject(tx.error ?? new Error('أُلغيت قراءة قاعدة البيانات المحلية.'));
+    });
+  } finally { db.close(); }
 }
 
 async function saveToIndexedDb(bytes: Uint8Array): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
-  await new Promise<void>((resolve) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => {
-      const db = req.result;
+  const db = await openSnapshotStore();
+  try {
+    await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).put(bytes, IDB_KEY);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    };
-    req.onerror = () => resolve();
-  });
+      tx.onerror = () => reject(tx.error ?? new Error('تعذر حفظ قاعدة البيانات المحلية.'));
+      tx.onabort = () => reject(tx.error ?? new Error('أُلغي حفظ قاعدة البيانات المحلية.'));
+    });
+  } finally { db.close(); }
 }
 
-export async function saveSnapshotToIndexedDb(bytes: Uint8Array): Promise<void> {
-  await saveToIndexedDb(bytes);
+export function saveSnapshotToIndexedDb(bytes: Uint8Array): Promise<void> {
+  const copy = bytes.slice();
+  return snapshotQueue.enqueue(() => saveToIndexedDb(copy));
 }
 
-export async function clearIndexedDbSnapshot(): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
-  await new Promise<void>((resolve) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onsuccess = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        resolve();
-        return;
-      }
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(IDB_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    };
-    req.onerror = () => resolve();
-  });
+export function flushIndexedDbSnapshots(): Promise<void> {
+  return snapshotQueue.flush();
 }
 
 export class SqliteWasmAdapter implements SqliteDb {
@@ -79,21 +73,26 @@ export class SqliteWasmAdapter implements SqliteDb {
     this.db.run('PRAGMA foreign_keys = ON;');
   }
 
-  public static async create(options?: { wasmUrl?: string; resetPersisted?: boolean }): Promise<SqliteWasmAdapter> {
+  public static async create(options?: { wasmUrl?: string }): Promise<SqliteWasmAdapter> {
     const SQL = await initSqlJs({
       locateFile: () => options?.wasmUrl ?? '/sql-wasm.wasm',
     });
-    const saved = options?.resetPersisted ? null : await loadFromIndexedDb();
+    const saved = await loadFromIndexedDb();
     const db = saved ? new SQL.Database(saved) : new SQL.Database();
     const adapter = new SqliteWasmAdapter(db);
     adapter.exec(MIGRATION_0001_SQL);
     adapter.exec(MIGRATION_0002_SQL);
+    await flushIndexedDbSnapshots();
     return adapter;
   }
 
   public persist(): void {
     const bytes = this.db.export();
-    void saveToIndexedDb(bytes);
+    void saveSnapshotToIndexedDb(bytes).catch((err: unknown) => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('notary-persistence-error', { detail: err instanceof Error ? err.message : String(err) }));
+      }
+    });
   }
 
   public exec(sql: string): void {

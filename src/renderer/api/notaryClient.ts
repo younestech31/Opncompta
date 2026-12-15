@@ -1,6 +1,6 @@
-import { clearIndexedDbSnapshot, SqliteWasmAdapter } from '../../db/adapters/sqliteWasmAdapter';
+import { flushIndexedDbSnapshots, SqliteWasmAdapter } from '../../db/adapters/sqliteWasmAdapter';
 import { NotaryService } from '../../db/repositories/notaryService';
-import { seedDemoOfficeDataIfEmpty } from '../../db/seed/demoOfficeSeed';
+import { initializeOfficeBaseline } from '../../db/seed/initializeOfficeBaseline';
 
 export interface NotaryElectronBridge {
   isElectron: boolean;
@@ -21,15 +21,10 @@ export interface NotaryClientContext {
   service: NotaryService;
 }
 
-export async function initializeNotaryClient(options?: { resetDemo?: boolean }): Promise<NotaryClientContext> {
-  if (options?.resetDemo) {
-    await clearIndexedDbSnapshot();
-  }
-  const adapter = await SqliteWasmAdapter.create({
-    wasmUrl: '/sql-wasm.wasm',
-    resetPersisted: options?.resetDemo,
-  });
-  seedDemoOfficeDataIfEmpty(adapter);
+export async function initializeNotaryClient(): Promise<NotaryClientContext> {
+  const adapter = await SqliteWasmAdapter.create({ wasmUrl: '/sql-wasm.wasm' });
+  initializeOfficeBaseline(adapter);
+  await flushIndexedDbSnapshots();
   const service = new NotaryService(adapter);
   return { adapter, service };
 }

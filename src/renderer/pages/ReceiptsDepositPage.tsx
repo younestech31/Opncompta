@@ -6,7 +6,7 @@ import { InstrumentKind } from '../../domain/instruments';
 import { dzdToCentimes, formatDzd } from '../../domain/money';
 import { ReceiptStatus } from '../../domain/receipt';
 import { TaxProfile } from '../../domain/tariffs';
-import { buildPrintableReceiptHtml, ReceiptPrintTemplate } from '../components/ReceiptPrintTemplate';
+import { ReceiptPrintTemplate } from '../components/ReceiptPrintTemplate';
 import { INSTRUMENT_STATUS_LABELS } from '../types';
 
 interface ReceiptsDepositPageProps {
@@ -171,28 +171,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
     }
   };
 
-  const handlePrintReceipt = async (r: (typeof receipts)[number]) => {
-    const newCount = service.incrementReceiptPrintCount(r.id);
-    onRefresh();
-    const opnAccNo = accounts.find((a) => a.code === 'OPN')?.accountNumber ?? '';
-    if (window.notaryElectron?.isElectron) {
-      const html = buildPrintableReceiptHtml({
-        receiptNumber: r.receiptNumber,
-        notaryName: office?.notaryName ?? '',
-        officeAddress: office?.officeAddress ?? '',
-        wilayaTreasury: office?.wilayaTreasury ?? '',
-        opnAccountNumber: opnAccNo,
-        payerName: r.payerName,
-        dossierNumber: r.dossierNumber,
-        issuedAt: r.issuedAt,
-        operatorName,
-        printCount: newCount - 1,
-        model: r.model,
-      });
-      await window.notaryElectron.printHtmlToPdf(html, `${r.receiptNumber}.pdf`);
-      return;
-    }
-    window.print();
+  const handlePrintReceipt = () => {
+    onError(new Error('طباعة الوصولات متوقفة مؤقتاً: يجب أولاً توفير محرك وثائق مستقل وأرشفة ثابتة مختبرة. المعاينة ليست وثيقة رسمية.'));
   };
 
   const activePreviewReceipt = receipts.find((r) => r.id === previewReceiptId) ?? null;
@@ -695,10 +675,10 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handlePrintReceipt(r)}
+                        onClick={handlePrintReceipt}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800"
                       >
-                        <Printer className="w-3 h-3" /> طباعة ({r.printCount})
+                        <Printer className="w-3 h-3" /> الطباعة متوقفة
                       </button>
                     </div>
                   </td>
@@ -722,7 +702,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
           operatorName={activePreviewReceipt.operatorName}
           printCount={activePreviewReceipt.printCount}
           model={activePreviewReceipt.model}
-          onPrint={() => void handlePrintReceipt(activePreviewReceipt)}
+          onPrint={handlePrintReceipt}
           onClose={() => setPreviewReceiptId(null)}
         />
       )}
