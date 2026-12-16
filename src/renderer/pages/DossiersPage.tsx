@@ -184,7 +184,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
             <UserPlus className="w-4 h-4 text-slate-700" />
             <span>إضافة طرف جديد (شخص طبيعي أو معنوي)</span>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الصفة</span>
               <select
@@ -196,12 +196,12 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
                 <option value="legal">شخص معنوي (Personne morale)</option>
               </select>
             </label>
-            <label className="flex items-center gap-2 pt-5">
+            <label className="flex items-center gap-2 pt-1 sm:pt-5">
               <input type="checkbox" checked={isResident} onChange={(e) => setIsResident(e.target.checked)} />
               <span>مقيم بالجزائر (Résident)</span>
             </label>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الاسم الكامل / التسمية</span>
               <input
@@ -224,7 +224,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
             </label>
           </div>
           {partyType === 'natural' ? (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="text-slate-600 block">رقم التعريف الوطني (NIN)</span>
                 <input
@@ -247,7 +247,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="space-y-1">
                 <span className="text-slate-600 block">السجل التجاري (RC)</span>
                 <input
@@ -289,7 +289,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
             <FolderPlus className="w-4 h-4 text-slate-700" />
             <span>فتح ملف توثيقي جديد (Nouveau dossier)</span>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">رقم الملف</span>
               <input
@@ -330,7 +330,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
               </select>
             </label>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الثمن المصرح به (دج)</span>
               <input
@@ -365,7 +365,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
               </select>
             </label>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">المرجع العقاري / المحافظة</span>
               <input
@@ -396,7 +396,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
 
       {/* Dossiers Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900">قائمة الملفات التوثيقية ({dossiers.length})</h3>
           <span className="text-xs text-slate-500">الإغلاق مرفوض آلياً إذا بقيت وديعة SDC غير مصفّاة</span>
         </div>
@@ -404,8 +404,8 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
           {dossiers.map((d) => (
             <div key={d.id} className="p-4 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono-num text-sm font-bold text-slate-900">{d.dossierNumber}</span>
                     <span className="text-slate-300">·</span>
                     <span className="font-medium text-slate-800">{DOSSIER_TYPE_LABELS[d.dossierType] ?? d.dossierType}</span>
@@ -488,18 +488,18 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
                         )}
                       </div>
                       {!rc.isMet && (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
                           <input
                             type="text"
                             value={evidenceInput[rc.id] ?? ''}
                             onChange={(e) => setEvidenceInput((prev) => ({ ...prev, [rc.id]: e.target.value }))}
                             placeholder="مرجع الوثيقة المثبتة"
-                            className="px-2 py-1 border border-slate-300 rounded bg-white font-mono-num"
+                            className="flex-1 sm:flex-initial min-w-0 px-2 py-1 border border-slate-300 rounded bg-white font-mono-num"
                           />
                           <button
                             type="button"
                             onClick={() => handleFulfillCondition(rc.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-800 text-white"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-800 text-white shrink-0"
                           >
                             <Check className="w-3 h-3" /> استيفاء
                           </button>
@@ -516,7 +516,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
 
       {/* Registered Parties Directory */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden text-xs">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900">سجل الأطراف المسجلين ({parties.length})</h3>
           <span className="text-slate-500">الهوية الجبائية والوطنية والمستفيد الحقيقي (المرسوم 26-163)</span>
         </div>

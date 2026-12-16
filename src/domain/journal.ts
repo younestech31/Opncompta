@@ -2,6 +2,15 @@ import { AccountCode, DomainComplianceError } from './errors';
 import { assertPositiveCentimes } from './money';
 import { LEDGER_ACCOUNT_SEEDS } from './office';
 
+/**
+ * قيود اليومية المعزولة (Append-Only Journal):
+ * - يُحظر نهائياً أي قيد جسر أو تحويل داخلي بين SDC و OPN (`FEE_BRIDGE` / `INTER_ACCOUNT_TRANSFER`).
+ * - الأتعاب و TVA ومؤونات التسجيل والإشهار وتسبيقات المادة 6 تُقيّد مباشرة على حساب OPN
+ *   عبر `OPN_INCOMING_RECORDED` (دائن: `OPN_FEES_EARNED` أو `OPN_TAX_PROVISIONS` أو `OPN_ART6_ADVANCES`)
+ *   ثم `OPN_INCOMING_CLEARED` عند مطابقة كشف خزينة OPN.
+ * - حقوق التسجيل والإشهار تُصرف من OPN فقط (`OPN_TAX_PAID`).
+ * - التصحيحات تتم بقيد عكسي (`REVERSAL`) على نفس الحساب دون تعديل أو حذف القيود السابقة.
+ */
 export type JournalEntryType =
   | 'SDC_INCOMING_RECORDED'
   | 'SDC_INCOMING_CLEARED'

@@ -18,7 +18,7 @@ interface FirstBookDraft {
 const FirstBookFields: React.FC<{ account: AccountCode; value: FirstBookDraft; onChange: (value: FirstBookDraft) => void }> = ({ account, value, onChange }) => (
   <fieldset className="rounded-lg border border-slate-300 p-3 space-y-2 text-xs">
     <legend className="font-bold px-1">بيانات أول دفتر {account} كما هي في الدفتر</legend>
-    <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
       <label>تسمية الدفتر
         <input required value={value.bookLabel} onChange={(e) => onChange({ ...value, bookLabel: e.target.value })} className="w-full px-2 py-2 border rounded" />
       </label>
@@ -252,7 +252,7 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
           <div className="p-4 rounded-lg border border-teal-200 bg-teal-50/40 space-y-3 text-xs">
             <div className="font-bold text-teal-900">حساب ودائع الزبائن (SDC)</div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="text-slate-600 block">رقم حساب الخزينة كما في الشهادة</span>
                 <input
@@ -281,7 +281,7 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
 
           <div className="p-4 rounded-lg border border-indigo-200 bg-indigo-50/40 space-y-3 text-xs">
             <div className="font-bold text-indigo-900">حساب المكتب (OPN)</div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="text-slate-600 block">رقم حساب الخزينة كما في الشهادة</span>
                 <input
@@ -324,7 +324,7 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
       {/* Cheque Books */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <h3 className="text-sm font-bold text-slate-900">2. دفاتر الصكوك المنفصلة (Carnets de chèques SDC & OPN)</h3>
-        <form onSubmit={handleRegisterBook} className="grid grid-cols-1 md:grid-cols-6 gap-3 text-xs items-end">
+        <form onSubmit={handleRegisterBook} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs items-end">
           <label className="space-y-1">
             <span className="text-slate-600 block">الحساب</span>
             <select
@@ -461,7 +461,7 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
       {/* Encryption & Backup */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <p className="text-xs text-red-800" role="alert">البرنامج للمعاينة فقط. قاعدة الواجهة غير مشفرة وغير موحدة مع قاعدة Electron، والتصدير لا يشمل الوثائق.</p>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-teal-700" />
             <h3 className="text-sm font-bold text-slate-900">

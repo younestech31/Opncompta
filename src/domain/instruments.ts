@@ -2,10 +2,42 @@ import { AccountCode, DomainComplianceError } from './errors';
 import { assertPositiveCentimes, Centimes } from './money';
 import { DossierType } from './dossiers';
 
+/**
+ * مسار حسابي الخزينة (الأقسام 1–4 — القاعدة الآمرة):
+ * - SDC: يستقبل ودائع الزبائن (صك/تحويل فقط) ولا يصرف منه إلا صكان بعد الوثيقة الجبائية:
+ *   `TAX_DEBT` (قباضة الضرائب) و `CLIENT_REFUND` (رد الباقي للزبون).
+ * - OPN: يستقبل مباشرة وبصك/تحويل مستقل (دون أي جسر من SDC) كلاً من:
+ *   مؤونات التسجيل والإشهار (`OPN_TAX_PROVISIONS`)، تسبيقات المادة 6 (`OPN_ART6_ADVANCES`)،
+ *   والأتعاب + TVA (`OPN_FEES_EARNED`). ويصرف منه رسوم التسجيل (`REGISTRATION_TAX`)،
+ *   الإشهار (`PUBLICITY_FEE`)، مصاريف المكتب (`OFFICE_EXPENSE`)، ورد فائض مؤونة/تسبيق OPN (`OPN_PROVISION_REFUND`).
+ */
 export type InstrumentDirection = 'in' | 'out';
 export type InstrumentKind = 'bank_cheque' | 'personal_cheque' | 'transfer' | 'cash' | 'other';
 export type SdcOutgoingRole = 'TAX_DEBT' | 'CLIENT_REFUND';
 export type OpnOutgoingRole = 'REGISTRATION_TAX' | 'PUBLICITY_FEE' | 'OFFICE_EXPENSE' | 'OPN_PROVISION_REFUND';
+export type OpnIntakeTarget = 'OPN_TAX_PROVISIONS' | 'OPN_ART6_ADVANCES' | 'OPN_FEES_EARNED';
+
+export function formatOpnIntakeNote(target: OpnIntakeTarget, opnReceiptRef?: string | null): string {
+  const cleanRef = opnReceiptRef?.trim();
+  return cleanRef ? `${target} | OPN_RECEIPT=${cleanRef}` : target;
+}
+
+export function parseOpnIntakeNote(actionNote?: string | null): {
+  opnIntakeTarget: OpnIntakeTarget | null;
+  opnReceiptRef: string | null;
+} {
+  if (!actionNote) return { opnIntakeTarget: null, opnReceiptRef: null };
+  let opnIntakeTarget: OpnIntakeTarget | null = null;
+  if (actionNote.includes('OPN_FEES_EARNED')) opnIntakeTarget = 'OPN_FEES_EARNED';
+  else if (actionNote.includes('OPN_ART6_ADVANCES')) opnIntakeTarget = 'OPN_ART6_ADVANCES';
+  else if (actionNote.includes('OPN_TAX_PROVISIONS')) opnIntakeTarget = 'OPN_TAX_PROVISIONS';
+
+  const receiptMatch = actionNote.match(/OPN_RECEIPT=([^\s|]+)/);
+  return {
+    opnIntakeTarget,
+    opnReceiptRef: receiptMatch ? receiptMatch[1] : null,
+  };
+}
 export type InstrumentStatus =
   | 'recorded'
   | 'in_hand'

@@ -345,4 +345,67 @@ describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
     expect(() => decryptBackupPayload(encrypted, 'WrongPass123')).toThrow();
     adapter.close();
   });
+
+  it('preserves per-instrument OPN intake classification and optional receipt reference on deposit slip', () => {
+    const { adapter, service } = createBootedMemoryDb();
+    const parties = service.getParties();
+    const dossiers = service.getDossiers();
+
+    const feesIn = service.recordIncomingInstrument({
+      accountCode: 'OPN',
+      kind: 'bank_cheque',
+      dossierId: dossiers[0].id,
+      partyId: parties[0].id,
+      opnIntakeTarget: 'OPN_FEES_EARNED',
+      opnReceiptRef: 'REC-OPN-2026-99',
+      instrumentNumber: 'OPN-FEES-99',
+      drawerBank: 'BNA',
+      drawerName: parties[0].fullName,
+      payeeName: 'الأستاذ كريم بن علي',
+      amountCentimes: 4_500_000,
+      issueDate: '2026-12-10',
+      markInHandImmediately: true,
+      operatorName: op,
+    });
+
+    const art6In = service.recordIncomingInstrument({
+      accountCode: 'OPN',
+      kind: 'bank_cheque',
+      dossierId: dossiers[0].id,
+      partyId: parties[0].id,
+      opnIntakeTarget: 'OPN_ART6_ADVANCES',
+      instrumentNumber: 'OPN-ART6-88',
+      drawerBank: 'BNA',
+      drawerName: parties[0].fullName,
+      payeeName: 'الأستاذ كريم بن علي',
+      amountCentimes: 2_000_000,
+      issueDate: '2026-12-10',
+      markInHandImmediately: true,
+      operatorName: op,
+    });
+
+    service.createDepositSlipAndDeposit({
+      accountCode: 'OPN',
+      slipNumber: 'SLIP-OPN-MIXED-CLASS',
+      depositedAt: '2026-12-11',
+      instrumentIds: [feesIn.instrumentId, art6In.instrumentId],
+      opnIntakeTarget: 'OPN_TAX_PROVISIONS', // fallback only; must not overwrite per-instrument target
+      operatorName: op,
+    });
+
+    const opnInstruments = service.getInstruments('OPN');
+    const recFees = opnInstruments.find((i) => i.id === feesIn.instrumentId);
+    expect(recFees?.opnIntakeTarget).toBe('OPN_FEES_EARNED');
+    expect(recFees?.opnReceiptRef).toBe('REC-OPN-2026-99');
+
+    const journal = service.getJournalEntries('OPN');
+    const feeEntry = journal.find((j) => j.instrumentId === feesIn.instrumentId);
+    const art6Entry = journal.find((j) => j.instrumentId === art6In.instrumentId);
+    expect(feeEntry?.creditAccount).toBe('OPN_FEES_EARNED');
+    expect(feeEntry?.description).toContain('REC-OPN-2026-99');
+    expect(art6Entry?.creditAccount).toBe('OPN_ART6_ADVANCES');
+
+    adapter.close();
+  });
 });
+

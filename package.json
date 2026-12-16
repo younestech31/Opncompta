@@ -1,7 +1,8 @@
 {
-  "name": "react-example",
+  "name": "opncompta",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-mvp",
+  "description": "تسيير محلي لحسابي الخزينة SDC و OPN في مكتب توثيق جزائري — Gestion locale des comptes SDC et OPN (notariat algérien)",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",

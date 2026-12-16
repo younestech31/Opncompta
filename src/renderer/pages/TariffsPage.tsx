@@ -144,7 +144,7 @@ export const TariffsPage: React.FC<TariffsPageProps> = ({
           <span>حاسبة الأتعاب التنازلية (المرسوم 08-243) ورسوم OPN</span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <label className="space-y-1">
             <span className="text-slate-600 block">نوع العقد</span>
             <select
@@ -251,8 +251,8 @@ export const TariffsPage: React.FC<TariffsPageProps> = ({
           </div>
           <div className="divide-y divide-slate-100">
             {versionFlags.map((vf) => (
-              <div key={vf.field} className="p-4 flex items-center justify-between gap-3">
-                <div>
+              <div key={vf.field} className="p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                <div className="min-w-0">
                   <div className="font-semibold text-slate-900">{vf.label}</div>
                   <div className="text-slate-500 mt-0.5">
                     القيمة: <span className="font-mono-num font-bold">{vf.value}</span> · {vf.impact}
@@ -292,8 +292,8 @@ export const TariffsPage: React.FC<TariffsPageProps> = ({
           </div>
           <div className="divide-y divide-slate-100">
             {tariff.taxRules.map((rule) => (
-              <div key={rule.id} className="p-4 flex items-center justify-between gap-3">
-                <div>
+              <div key={rule.id} className="p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                <div className="min-w-0">
                   <div className="font-semibold text-slate-900">
                     {rule.labelAr} ({rule.taxProfile})
                   </div>
@@ -339,8 +339,8 @@ export const TariffsPage: React.FC<TariffsPageProps> = ({
           </div>
           <div className="divide-y divide-slate-100">
             {tariff.fixedActs.map((fa) => (
-              <div key={fa.id} className="p-4 flex items-center justify-between gap-3">
-                <div>
+              <div key={fa.id} className="p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                <div className="min-w-0">
                   <div className="font-semibold text-slate-900">{fa.labelAr}</div>
                   <div className="text-slate-500 mt-0.5">
                     المبلغ: <span className="font-mono-num font-bold">{formatDzd(fa.fixedAmountCentimes)}</span> · {fa.legalRef}
@@ -384,8 +384,8 @@ export const TariffsPage: React.FC<TariffsPageProps> = ({
               tariff.brackets
                 .filter((b) => b.isConfigTodo)
                 .map((b) => (
-                  <div key={b.id} className="p-4 flex items-center justify-between gap-3">
-                    <div>
+                  <div key={b.id} className="p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                    <div className="min-w-0">
                       <div className="font-semibold text-slate-900">نوع العقد: {b.actType}</div>
                       <div className="text-slate-500 mt-0.5">
                         النسبة: <span className="font-mono-num font-bold">{(b.rateBps / 100).toFixed(2)}%</span>

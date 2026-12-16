@@ -13,11 +13,14 @@ import { AccountCode, DomainComplianceError } from '../../domain/errors';
 import {
   ChequeDeadlineInfo,
   computeChequePresentationDeadline,
+  formatOpnIntakeNote,
   InstrumentDirection,
   InstrumentKind,
   InstrumentStatus,
+  OpnIntakeTarget,
   OpnOutgoingRole,
   OriginZone,
+  parseOpnIntakeNote,
   SdcOutgoingRole,
   validateIncomingInstrument,
   validateInstrumentTransition,
@@ -837,7 +840,8 @@ export class NotaryService {
     dossierId?: number | null;
     partyId: number;
     sdcDepositKind?: string;
-    opnIntakeTarget?: 'OPN_TAX_PROVISIONS' | 'OPN_ART6_ADVANCES' | 'OPN_FEES_EARNED';
+    opnIntakeTarget?: OpnIntakeTarget;
+    opnReceiptRef?: string | null;
     instrumentNumber: string;
     drawerBank?: string | null;
     drawerName: string;
@@ -910,9 +914,13 @@ export class NotaryService {
           ]
         );
         const instrumentId = res.lastInsertRowid;
+        const initialActionNote =
+          params.accountCode === 'OPN'
+            ? formatOpnIntakeNote(params.opnIntakeTarget ?? 'OPN_TAX_PROVISIONS', params.opnReceiptRef)
+            : 'تسجيل وسيلة دفع واردة';
         this.db.run(
           `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, ?, ?, ?)`,
-          [instrumentId, initialStatus, params.opnIntakeTarget ?? 'تسجيل وسيلة دفع واردة', params.operatorName]
+          [instrumentId, initialStatus, initialActionNote, params.operatorName]
         );
 
         let sdcDepositId: number | null = null;
@@ -948,7 +956,7 @@ export class NotaryService {
     slipNumber: string;
     depositedAt: string;
     instrumentIds: number[];
-    opnIntakeTarget?: 'OPN_TAX_PROVISIONS' | 'OPN_ART6_ADVANCES' | 'OPN_FEES_EARNED';
+    opnIntakeTarget?: OpnIntakeTarget;
     operatorName: string;
   }): number {
     return runGuardedMutation(
@@ -999,20 +1007,28 @@ export class NotaryService {
 
         for (const id of params.instrumentIds) {
           const inst = this.db.get<Record<string, unknown>>(`SELECT * FROM instruments WHERE id = ?`, [id])!;
+          const initialEvent =
+            params.accountCode === 'OPN'
+              ? this.db.get<{ action_note: string | null }>(
+                  `SELECT action_note FROM instrument_events WHERE instrument_id = ? ORDER BY id ASC LIMIT 1`,
+                  [id]
+                )
+              : undefined;
+          const parsedOpnMeta = parseOpnIntakeNote(initialEvent?.action_note);
+          const opnCreditAccount = parsedOpnMeta.opnIntakeTarget ?? params.opnIntakeTarget ?? 'OPN_TAX_PROVISIONS';
+          const receiptSuffix = parsedOpnMeta.opnReceiptRef ? ` · وصل ${parsedOpnMeta.opnReceiptRef}` : '';
+
           const entryId = this.insertJournalEntryRaw({
             accountCode: params.accountCode,
             entryDate: params.depositedAt,
             entryType: params.accountCode === 'SDC' ? 'SDC_INCOMING_RECORDED' : 'OPN_INCOMING_RECORDED',
             debitAccount: params.accountCode === 'SDC' ? 'SDC_CHEQUES_IN_COLLECTION' : 'OPN_CHEQUES_IN_COLLECTION',
-            creditAccount:
-              params.accountCode === 'SDC'
-                ? 'SDC_CLIENT_DEPOSITS'
-                : params.opnIntakeTarget ?? 'OPN_TAX_PROVISIONS',
+            creditAccount: params.accountCode === 'SDC' ? 'SDC_CLIENT_DEPOSITS' : opnCreditAccount,
             amountCentimes: Number(inst.amount_centimes),
             dossierId: inst.dossier_id ? Number(inst.dossier_id) : null,
             instrumentId: id,
             documentRef: params.slipNumber.trim(),
-            description: `إيداع قيد التحصيل (${params.accountCode}) — صك ${inst.instrument_number}`,
+            description: `إيداع قيد التحصيل (${params.accountCode}) — صك ${inst.instrument_number}${receiptSuffix}`,
             operatorName: params.operatorName,
           });
 
@@ -2075,46 +2091,58 @@ export class NotaryService {
     rejectionReason: string | null;
     cancellationReason: string | null;
     postedEntryId: number | null;
+    opnIntakeTarget: OpnIntakeTarget | null;
+    opnReceiptRef: string | null;
     operatorName: string;
     createdAt: string;
   }> {
     const sql = accountCode
-      ? `SELECT * FROM instruments WHERE account_code = ? ORDER BY id DESC`
-      : `SELECT * FROM instruments ORDER BY id DESC`;
+      ? `SELECT i.*, (SELECT e.action_note FROM instrument_events e WHERE e.instrument_id = i.id ORDER BY e.id ASC LIMIT 1) AS initial_note
+         FROM instruments i WHERE i.account_code = ? ORDER BY i.id DESC`
+      : `SELECT i.*, (SELECT e.action_note FROM instrument_events e WHERE e.instrument_id = i.id ORDER BY e.id ASC LIMIT 1) AS initial_note
+         FROM instruments i ORDER BY i.id DESC`;
     const rows = accountCode
       ? this.db.all<Record<string, unknown>>(sql, [accountCode])
       : this.db.all<Record<string, unknown>>(sql);
-    return rows.map((r) => ({
-      id: Number(r.id),
-      internalRef: String(r.internal_ref),
-      accountCode: r.account_code as AccountCode,
-      direction: r.direction as InstrumentDirection,
-      kind: r.kind as InstrumentKind,
-      sdcRole: r.sdc_role ? (r.sdc_role as SdcOutgoingRole) : null,
-      opnRole: r.opn_role ? (r.opn_role as OpnOutgoingRole) : null,
-      dossierId: r.dossier_id ? Number(r.dossier_id) : null,
-      partyId: r.party_id ? Number(r.party_id) : null,
-      sdcDepositId: r.sdc_deposit_id ? Number(r.sdc_deposit_id) : null,
-      taxClearanceDocId: r.tax_clearance_doc_id ? Number(r.tax_clearance_doc_id) : null,
-      bookId: r.book_id ? Number(r.book_id) : null,
-      chequeNumberInt: r.cheque_number_int ? Number(r.cheque_number_int) : null,
-      instrumentNumber: String(r.instrument_number),
-      drawerBank: r.drawer_bank ? String(r.drawer_bank) : null,
-      drawerName: String(r.drawer_name),
-      payeeName: String(r.payee_name),
-      originZone: (r.origin_zone as OriginZone) ?? 'DZ',
-      amountCentimes: Number(r.amount_centimes),
-      issueDate: String(r.issue_date),
-      depositSlipId: r.deposit_slip_id ? Number(r.deposit_slip_id) : null,
-      depositDate: r.deposit_date ? String(r.deposit_date) : null,
-      clearanceDate: r.clearance_date ? String(r.clearance_date) : null,
-      status: r.status as InstrumentStatus,
-      rejectionReason: r.rejection_reason ? String(r.rejection_reason) : null,
-      cancellationReason: r.cancellation_reason ? String(r.cancellation_reason) : null,
-      postedEntryId: r.posted_entry_id ? Number(r.posted_entry_id) : null,
-      operatorName: String(r.operator_name),
-      createdAt: String(r.created_at),
-    }));
+    return rows.map((r) => {
+      const parsedOpn =
+        r.account_code === 'OPN' && r.direction === 'in'
+          ? parseOpnIntakeNote(r.initial_note ? String(r.initial_note) : null)
+          : { opnIntakeTarget: null, opnReceiptRef: null };
+      return {
+        id: Number(r.id),
+        internalRef: String(r.internal_ref),
+        accountCode: r.account_code as AccountCode,
+        direction: r.direction as InstrumentDirection,
+        kind: r.kind as InstrumentKind,
+        sdcRole: r.sdc_role ? (r.sdc_role as SdcOutgoingRole) : null,
+        opnRole: r.opn_role ? (r.opn_role as OpnOutgoingRole) : null,
+        dossierId: r.dossier_id ? Number(r.dossier_id) : null,
+        partyId: r.party_id ? Number(r.party_id) : null,
+        sdcDepositId: r.sdc_deposit_id ? Number(r.sdc_deposit_id) : null,
+        taxClearanceDocId: r.tax_clearance_doc_id ? Number(r.tax_clearance_doc_id) : null,
+        bookId: r.book_id ? Number(r.book_id) : null,
+        chequeNumberInt: r.cheque_number_int ? Number(r.cheque_number_int) : null,
+        instrumentNumber: String(r.instrument_number),
+        drawerBank: r.drawer_bank ? String(r.drawer_bank) : null,
+        drawerName: String(r.drawer_name),
+        payeeName: String(r.payee_name),
+        originZone: (r.origin_zone as OriginZone) ?? 'DZ',
+        amountCentimes: Number(r.amount_centimes),
+        issueDate: String(r.issue_date),
+        depositSlipId: r.deposit_slip_id ? Number(r.deposit_slip_id) : null,
+        depositDate: r.deposit_date ? String(r.deposit_date) : null,
+        clearanceDate: r.clearance_date ? String(r.clearance_date) : null,
+        status: r.status as InstrumentStatus,
+        rejectionReason: r.rejection_reason ? String(r.rejection_reason) : null,
+        cancellationReason: r.cancellation_reason ? String(r.cancellation_reason) : null,
+        postedEntryId: r.posted_entry_id ? Number(r.posted_entry_id) : null,
+        opnIntakeTarget: parsedOpn.opnIntakeTarget,
+        opnReceiptRef: parsedOpn.opnReceiptRef,
+        operatorName: String(r.operator_name),
+        createdAt: String(r.created_at),
+      };
+    });
   }
 
   public getInstrumentEvents(limit = 100): Array<{

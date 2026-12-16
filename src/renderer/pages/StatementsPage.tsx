@@ -119,7 +119,7 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-1 text-xs">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-1 text-xs max-w-full">
           <button
             type="button"
             onClick={() => {
@@ -181,7 +181,7 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
             <FileSpreadsheet className="w-4 h-4 text-slate-700" />
             <span>استيراد كشف خزينة ({accountCode}) — CSV فقط</span>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الشهر (YYYY-MM)</span>
               <input
@@ -223,9 +223,9 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
 
       {/* 1-to-1 Matching Workspace */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
-            <ArrowLeftRight className="w-4 h-4 text-slate-700" />
+            <ArrowLeftRight className="w-4 h-4 text-slate-700 shrink-0" />
             <span>مطابقة 1-إلى-1 بين أسطر كشف {accountCode} والصكوك المودعة/الصادرة</span>
           </div>
           <button
@@ -252,18 +252,18 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                     key={l.id}
                     type="button"
                     onClick={() => setSelectedLineId(l.id)}
-                    className={`w-full p-3 text-right flex justify-between items-center hover:bg-slate-50 ${
+                    className={`w-full p-3 text-right flex justify-between items-center gap-2 hover:bg-slate-50 ${
                       selectedLineId === l.id ? 'bg-teal-50/70' : ''
                     }`}
                   >
-                    <div>
-                      <div className="font-medium text-slate-900">{l.label}</div>
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 truncate">{l.label}</div>
                       <div className="text-slate-500">
                         <span className="font-mono-num">{l.bankReference}</span> · {l.lineDate} ·{' '}
                         {l.direction === 'credit' ? 'دائن (+)' : 'مدين (-)'}
                       </div>
                     </div>
-                    <span className="font-mono-num font-bold">{formatDzd(l.amountCentimes)}</span>
+                    <span className="font-mono-num font-bold shrink-0">{formatDzd(l.amountCentimes)}</span>
                   </button>
                 ))
               )}
@@ -283,17 +283,17 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                     key={i.id}
                     type="button"
                     onClick={() => setSelectedInstrumentId(i.id)}
-                    className={`w-full p-3 text-right flex justify-between items-center hover:bg-slate-50 ${
+                    className={`w-full p-3 text-right flex justify-between items-center gap-2 hover:bg-slate-50 ${
                       selectedInstrumentId === i.id ? 'bg-teal-50/70' : ''
                     }`}
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="font-medium text-slate-900">
                         {i.direction === 'in' ? 'وارد' : 'صادر'} · <span className="font-mono-num">{i.instrumentNumber}</span>
                       </div>
-                      <div className="text-slate-500">{i.drawerName} → {i.payeeName}</div>
+                      <div className="text-slate-500 truncate">{i.drawerName} → {i.payeeName}</div>
                     </div>
-                    <span className="font-mono-num font-bold">{formatDzd(i.amountCentimes)}</span>
+                    <span className="font-mono-num font-bold shrink-0">{formatDzd(i.amountCentimes)}</span>
                   </button>
                 ))
               )}

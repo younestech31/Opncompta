@@ -160,7 +160,7 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-1 text-xs">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-1 text-xs max-w-full">
           <button
             type="button"
             onClick={() => setTabAccount('SDC')}
@@ -227,7 +227,7 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                 />
               </label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <label className="space-y-1">
                   <span className="text-slate-600 block">مرجع الوثيقة</span>
                   <input
@@ -332,7 +332,7 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
             <Landmark className="w-4 h-4 text-indigo-800" />
             <span>إصدار صك صادر من حساب المكتب (OPN) — تسجيل / إشهار / مصاريف</span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
             <label className="space-y-1">
               <span className="text-slate-600 block">دفتر OPN</span>
               <select
@@ -415,9 +415,9 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
 
       {/* Instruments Register Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Receipt className="w-4 h-4 text-slate-700" />
+            <Receipt className="w-4 h-4 text-slate-700 shrink-0" />
             <h3 className="text-sm font-bold text-slate-900">سجل صكوك حساب {tabAccount} ({instruments.length})</h3>
           </div>
           <span className="text-xs text-slate-500">لا يُحذف أي صك؛ الإلغاء أو الرفض يوثق السبب فقط</span>

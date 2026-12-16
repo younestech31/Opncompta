@@ -131,7 +131,7 @@ export const ReceiptPrintTemplate: React.FC<ReceiptPrintTemplateProps> = (props)
     : null;
 
   return (
-    <div className="bg-white border border-slate-300 rounded-xl p-6 relative overflow-hidden">
+    <div className="bg-white border border-slate-300 rounded-xl p-4 sm:p-6 relative overflow-hidden">
       {watermark && (
         <div
           aria-hidden="true"
@@ -153,7 +153,7 @@ export const ReceiptPrintTemplate: React.FC<ReceiptPrintTemplateProps> = (props)
             </div>
           </div>
 
-          <div className="text-left space-y-0.5 text-xs">
+          <div className="text-right sm:text-left space-y-0.5 text-xs">
             <div className="text-sm font-bold text-slate-900">وصل قبض مفصّل — المرسوم 08-243 م. 7</div>
             <div>
               رقم الوصل: <span className="font-mono-num font-semibold">{props.receiptNumber}</span>
@@ -197,32 +197,34 @@ export const ReceiptPrintTemplate: React.FC<ReceiptPrintTemplateProps> = (props)
           <h4 className="text-xs font-semibold text-slate-800 mb-2">
             1. حقوق ومستحقات الخزينة العمومية (Droits et taxes dus au Trésor)
           </h4>
-          <table className="w-full text-xs border border-slate-200">
-            <thead className="bg-slate-50 text-slate-600">
-              <tr>
-                <th className="p-2 text-right border-b border-slate-200">الحق / الرسم</th>
-                <th className="p-2 text-right border-b border-slate-200">المرجع</th>
-                <th className="p-2 text-left border-b border-slate-200">المبلغ</th>
-              </tr>
-            </thead>
-            <tbody>
-              {props.model.section1TreasuryTaxes.length === 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border border-slate-200">
+              <thead className="bg-slate-50 text-slate-600">
                 <tr>
-                  <td colSpan={3} className="p-2 text-slate-500">
-                    لا توجد رسوم خزينة مسجلة في هذا الوصل.
-                  </td>
+                  <th className="p-2 text-right border-b border-slate-200">الحق / الرسم</th>
+                  <th className="p-2 text-right border-b border-slate-200">المرجع</th>
+                  <th className="p-2 text-left border-b border-slate-200">المبلغ</th>
                 </tr>
-              ) : (
-                props.model.section1TreasuryTaxes.map((t, idx) => (
-                  <tr key={idx} className="border-b border-slate-100">
-                    <td className="p-2 text-slate-900">{t.labelAr}</td>
-                    <td className="p-2 text-slate-600">{t.legalRef}</td>
-                    <td className="p-2 text-left font-mono-num font-medium">{formatDzd(t.amountCentimes)}</td>
+              </thead>
+              <tbody>
+                {props.model.section1TreasuryTaxes.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="p-2 text-slate-500">
+                      لا توجد رسوم خزينة مسجلة في هذا الوصل.
+                    </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  props.model.section1TreasuryTaxes.map((t, idx) => (
+                    <tr key={idx} className="border-b border-slate-100">
+                      <td className="p-2 text-slate-900">{t.labelAr}</td>
+                      <td className="p-2 text-slate-600">{t.legalRef}</td>
+                      <td className="p-2 text-left font-mono-num font-medium whitespace-nowrap">{formatDzd(t.amountCentimes)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         {/* Section 2 */}
@@ -230,7 +232,7 @@ export const ReceiptPrintTemplate: React.FC<ReceiptPrintTemplateProps> = (props)
           <h4 className="text-xs font-semibold text-slate-800 mb-2">
             2. المصاريف الملحقة المصروفة لحساب الزبون بسند (Débours justifiés)
           </h4>
-          <div className="border border-slate-200 px-3 py-2 flex items-center justify-between text-xs bg-slate-50/40">
+          <div className="border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50/40">
             <span>{props.model.section2ClientDisbursements.labelAr}</span>
             <span className="font-mono-num font-medium">
               {formatDzd(props.model.section2ClientDisbursements.amountCentimes)}
@@ -243,36 +245,38 @@ export const ReceiptPrintTemplate: React.FC<ReceiptPrintTemplateProps> = (props)
           <h4 className="text-xs font-semibold text-slate-800 mb-2">
             3. الأتعاب التوثيقية والرسم على القيمة المضافة (Honoraires & TVA)
           </h4>
-          <table className="w-full text-xs border border-slate-200">
-            <tbody>
-              <tr className="border-b border-slate-100">
-                <td className="p-2 text-slate-700">وعاء الحساب (Base = max(prix, valeur retenue))</td>
-                <td className="p-2 text-left font-mono-num">{formatDzd(props.model.section3NotaryFees.feeBaseCentimes)}</td>
-              </tr>
-              <tr className="border-b border-slate-100">
-                <td className="p-2 text-slate-700">
-                  الأتعاب التوثيقية HT ({props.model.section3NotaryFees.tariffVersionCode})
-                </td>
-                <td className="p-2 text-left font-mono-num">{formatDzd(props.model.section3NotaryFees.feesHtCentimes)}</td>
-              </tr>
-              <tr className="border-b border-slate-100">
-                <td className="p-2 text-slate-700">الرسم على القيمة المضافة (TVA)</td>
-                <td className="p-2 text-left font-mono-num">{formatDzd(props.model.section3NotaryFees.tvaCentimes)}</td>
-              </tr>
-              <tr className="bg-slate-50 font-semibold">
-                <td className="p-2 text-slate-900">مجموع الأتعاب مع الرسم (Honoraires TTC)</td>
-                <td className="p-2 text-left font-mono-num">{formatDzd(props.model.section3NotaryFees.feesTtcCentimes)}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border border-slate-200">
+              <tbody>
+                <tr className="border-b border-slate-100">
+                  <td className="p-2 text-slate-700">وعاء الحساب (Base = max(prix, valeur retenue))</td>
+                  <td className="p-2 text-left font-mono-num whitespace-nowrap">{formatDzd(props.model.section3NotaryFees.feeBaseCentimes)}</td>
+                </tr>
+                <tr className="border-b border-slate-100">
+                  <td className="p-2 text-slate-700">
+                    الأتعاب التوثيقية HT ({props.model.section3NotaryFees.tariffVersionCode})
+                  </td>
+                  <td className="p-2 text-left font-mono-num whitespace-nowrap">{formatDzd(props.model.section3NotaryFees.feesHtCentimes)}</td>
+                </tr>
+                <tr className="border-b border-slate-100">
+                  <td className="p-2 text-slate-700">الرسم على القيمة المضافة (TVA)</td>
+                  <td className="p-2 text-left font-mono-num whitespace-nowrap">{formatDzd(props.model.section3NotaryFees.tvaCentimes)}</td>
+                </tr>
+                <tr className="bg-slate-50 font-semibold">
+                  <td className="p-2 text-slate-900">مجموع الأتعاب مع الرسم (Honoraires TTC)</td>
+                  <td className="p-2 text-left font-mono-num whitespace-nowrap">{formatDzd(props.model.section3NotaryFees.feesTtcCentimes)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div className="border-2 border-slate-900 rounded-lg px-4 py-3 flex items-center justify-between">
+        <div className="border-2 border-slate-900 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-bold text-slate-900">المجموع الكلي المستحق على OPN:</span>
           <span className="font-mono-num text-base font-bold text-slate-900">{formatDzd(props.model.totalCentimes)}</span>
         </div>
 
-        <div className="no-print flex items-center justify-between pt-2 text-xs text-slate-500">
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 pt-2 text-xs text-slate-500">
           <span>المشغّل: {props.operatorName}</span>
           <div className="flex items-center gap-2">
             <button

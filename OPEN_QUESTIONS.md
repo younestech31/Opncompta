@@ -1,6 +1,6 @@
 # Open Questions & Disabled Stubs (`OPEN_QUESTIONS.md`)
 
-**Authority Rule:** Header box and Sections 1–4 (Edition 3) of `etude-finances-cheques-notariat-algerie.md` override Sections 5–14 wherever they conflict. All conflicting features are left as disabled stubs until resolved below.
+**Authority Rule:** Header box and Sections 1–4 (Edition 3) of `docs/etude-finances-cheques-notariat-algerie.md` override Sections 5–14 wherever they conflict. All conflicting features are left as disabled stubs until resolved below.
 
 ---
 

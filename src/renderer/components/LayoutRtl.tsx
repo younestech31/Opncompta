@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   BookOpen,
   Building2,
   Calculator,
@@ -9,9 +10,9 @@ import {
   FileText,
   FolderKanban,
   Home,
+  Menu,
   Receipt,
   ShieldAlert,
-  Ban,
   X,
 } from 'lucide-react';
 import { AppFeedback, NavTabId } from '../types';
@@ -62,18 +63,59 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
   onDismissFeedback,
   children,
 }) => {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
+  const handleSelectNav = (tab: NavTabId) => {
+    onSelectTab(tab);
+    setMobileMenuOpen(false);
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex" dir="rtl">
-      {/* Sidebar */}
-      <aside className="no-print w-64 shrink-0 bg-white border-l border-slate-200 flex flex-col">
-        <div className="px-5 py-5 border-b border-slate-200">
-          <div className="text-xs font-medium text-teal-800 tracking-wide">محاسبة التوثيق الجزائري</div>
-          <h1 className="text-base font-bold text-slate-900 mt-1 leading-snug">
-            خزينة الموثق <span className="text-slate-500 font-normal">(SDC · OPN)</span>
-          </h1>
-          <div className="mt-2 text-xs text-slate-600 leading-relaxed">
-            فصل صارم لحساب الزبائن وحساب المكتب — القانون 06-02
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex overflow-x-clip" dir="rtl">
+      {/* Mobile Drawer Backdrop */}
+      {mobileMenuOpen && (
+        <button
+          type="button"
+          aria-label="إغلاق القائمة الجانبية"
+          onClick={() => setMobileMenuOpen(false)}
+          className="no-print fixed inset-0 z-30 bg-slate-900/40 lg:hidden"
+        />
+      )}
+
+      {/* Responsive Sidebar (Slide-over drawer on mobile/tablet, persistent on lg+) */}
+      <aside
+        aria-label="الشريط الجانبي"
+        className={`no-print fixed inset-y-0 right-0 z-40 w-72 max-w-[85vw] lg:static lg:w-64 lg:max-w-none shrink-0 bg-white border-l border-slate-200 flex flex-col transition-transform duration-200 ease-out ${
+          mobileMenuOpen ? 'translate-x-0 shadow-2xl' : 'translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="px-5 py-5 border-b border-slate-200 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-teal-800 tracking-wide">محاسبة التوثيق الجزائري</div>
+            <h1 className="text-base font-bold text-slate-900 mt-1 leading-snug">
+              خزينة الموثق <span className="text-slate-500 font-normal">(SDC · OPN)</span>
+            </h1>
+            <div className="mt-2 text-xs text-slate-600 leading-relaxed">
+              فصل صارم لحساب الزبائن وحساب المكتب — القانون 06-02
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="إغلاق القائمة"
+            className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="التنقل الرئيسي">
@@ -85,7 +127,7 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
                 key={item.id}
                 type="button"
                 data-testid={`nav-${item.id}`}
-                onClick={() => onSelectTab(item.id)}
+                onClick={() => handleSelectNav(item.id)}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-right transition-colors ${
                   isActive
                     ? 'bg-slate-900 text-white'
@@ -105,15 +147,15 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
         </nav>
 
         <div className="p-4 border-t border-slate-200 bg-slate-50/70 text-xs text-slate-600 space-y-1.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span>التاريخ المعتمد:</span>
             <span className="font-mono-num text-slate-800 font-medium">ميلادي (ISO)</span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span>الوحدة النقدية:</span>
             <span className="font-medium text-slate-800">دج (سنتيم صحيح)</span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span>محاولات مخالفة مسجلة:</span>
             <span className={`font-mono-num font-semibold ${blockedAttemptsCount > 0 ? 'text-red-700' : 'text-slate-800'}`}>
               {blockedAttemptsCount}
@@ -124,23 +166,36 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar (Single Row) */}
-        <header className="no-print h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-4 shrink-0">
-          <div className="min-w-0 flex items-center gap-3 text-sm">
-            <span className="font-semibold text-slate-900 truncate">{notaryName}</span>
-            <span className="text-slate-300">·</span>
-            <span className="text-slate-600 truncate">{wilayaTreasury}</span>
+        {/* Responsive Top Bar */}
+        <header className="no-print min-h-16 bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0 flex items-center gap-2.5 text-sm flex-1">
+            <button
+              type="button"
+              data-testid="mobile-menu-toggle"
+              aria-label="فتح القائمة الرئيسية"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden inline-flex items-center justify-center p-2 -mr-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-semibold text-slate-900 truncate max-w-full">{notaryName}</span>
+              <span className="text-slate-300 hidden sm:inline">·</span>
+              <span className="text-xs sm:text-sm text-slate-600 truncate max-w-full">{wilayaTreasury}</span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
-            <label className="flex items-center gap-2 text-xs text-slate-600">
-              <span>المشغّل (Opérateur):</span>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end">
+            <label className="flex items-center gap-2 text-xs text-slate-600 min-w-0 flex-1 sm:flex-initial">
+              <span className="shrink-0 hidden sm:inline">المشغّل (Opérateur):</span>
+              <span className="shrink-0 sm:hidden">المشغّل:</span>
               <input
                 type="text"
                 value={operatorName}
                 onChange={(e) => onChangeOperatorName(e.target.value)}
                 data-testid="operator-name-input"
-                className="w-52 px-2.5 py-1.5 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                className="w-full sm:w-48 min-w-0 px-2.5 py-1.5 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
                 placeholder="اسم الموثق أو الكاتب المفوض"
               />
             </label>
@@ -148,12 +203,12 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
             {configTodoCount > 0 && (
               <button
                 type="button"
-                onClick={() => onSelectTab('tariffs')}
+                onClick={() => handleSelectNav('tariffs')}
                 data-testid="header-config-todo-btn"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 transition-colors shrink-0"
               >
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
-                <span>مراجعة CONFIG_TODO ({configTodoCount})</span>
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>CONFIG_TODO ({configTodoCount})</span>
               </button>
             )}
           </div>
@@ -161,11 +216,11 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
 
         {/* Feedback Banner */}
         {feedback && (
-          <div className="no-print px-6 pt-4">
+          <div className="no-print px-4 sm:px-6 pt-4">
             <div
               role="alert"
               data-testid="app-feedback-banner"
-              className={`px-4 py-3 rounded-lg border flex items-start justify-between gap-3 text-sm ${
+              className={`px-4 py-3 rounded-lg border flex items-start justify-between gap-3 text-xs sm:text-sm ${
                 feedback.type === 'error'
                   ? 'bg-red-50 border-red-300 text-red-900'
                   : feedback.type === 'warning'
@@ -173,7 +228,7 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
                   : 'bg-teal-50 border-teal-300 text-teal-900'
               }`}
             >
-              <div className="flex items-start gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
                 {feedback.type === 'error' ? (
                   <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0 text-red-700" />
                 ) : feedback.type === 'warning' ? (
@@ -181,7 +236,7 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
                 ) : (
                   <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-teal-700" />
                 )}
-                <div>
+                <div className="min-w-0 break-words">
                   {feedback.ruleCode && (
                     <span className="font-mono-num text-xs font-semibold ml-2">[{feedback.ruleCode}]</span>
                   )}
@@ -191,7 +246,7 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
               <button
                 type="button"
                 onClick={onDismissFeedback}
-                className="p-0.5 rounded hover:bg-black/5"
+                className="p-0.5 rounded hover:bg-black/5 shrink-0"
                 aria-label="إغلاق الإشعار"
               >
                 <X className="w-4 h-4" />
@@ -201,7 +256,7 @@ export const LayoutRtl: React.FC<LayoutRtlProps> = ({
         )}
 
         {/* Active Workspace */}
-        <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0">{children}</main>
       </div>
     </div>
   );

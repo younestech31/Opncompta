@@ -58,7 +58,7 @@ export const AuditJournalPage: React.FC<AuditJournalPageProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-1 text-xs">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-1 text-xs max-w-full">
           {(['ALL', 'SDC', 'OPN'] as const).map((code) => (
             <button
               key={code}
@@ -76,9 +76,9 @@ export const AuditJournalPage: React.FC<AuditJournalPageProps> = ({
 
       {/* Compliance Violation Log */}
       <section className="bg-white border border-red-200 rounded-xl overflow-hidden text-xs">
-        <div className="px-5 py-3.5 bg-red-50/70 border-b border-red-200 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 bg-red-50/70 border-b border-red-200 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-bold text-sm text-red-950">
-            <ShieldAlert className="w-4 h-4 text-red-700" />
+            <ShieldAlert className="w-4 h-4 text-red-700 shrink-0" />
             <span>سجل محاولات المخالفة والامتثال (compliance_attempts — {attempts.length})</span>
           </div>
           <span className="text-red-900">القانون 06-02 م. 42 · لا يقبل الحذف أو التعديل</span>
@@ -205,13 +205,13 @@ export const AuditJournalPage: React.FC<AuditJournalPageProps> = ({
         </div>
         <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
           {events.map((ev) => (
-            <div key={ev.id} className="p-3 flex justify-between gap-2">
-              <div>
+            <div key={ev.id} className="p-3 flex flex-wrap justify-between gap-2">
+              <div className="min-w-0 break-words">
                 <span className="font-mono-num font-semibold">{ev.accountCode}</span> ·{' '}
                 <span className="font-mono-num">{ev.internalRef}</span> · {ev.fromStatus ?? 'جديد'} →{' '}
                 <strong>{ev.toStatus}</strong> {ev.actionNote ? `(${ev.actionNote})` : ''}
               </div>
-              <div className="text-slate-500">{ev.operatorName}</div>
+              <div className="text-slate-500 shrink-0">{ev.operatorName}</div>
             </div>
           ))}
         </div>

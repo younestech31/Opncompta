@@ -191,7 +191,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
         <form onSubmit={handleRecordIncoming} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
           <h3 className="text-sm font-bold text-slate-900">1. تسجيل وسيلة دفع واردة (اختيار الحساب إلزامي أولاً)</h3>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
               type="button"
               data-testid="select-account-SDC"
@@ -220,7 +220,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">نوع الوسيلة</span>
               <select
@@ -266,7 +266,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الملف</span>
               <select
@@ -298,7 +298,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">رقم الصك / المرجع</span>
               <input
@@ -350,7 +350,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
         {/* Deposit Slip Form */}
         <form onSubmit={handleCreateSlip} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
           <h3 className="text-sm font-bold text-slate-900">2. إعداد قسيمة إيداع للخزينة (Bordereau de remise)</h3>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">حساب القسيمة</span>
               <select
@@ -382,8 +382,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <div className="p-3 text-slate-500">لا توجد صكوك في اليد جاهزة للإيداع في حساب {slipAccount}.</div>
             ) : (
               depositable.map((i) => (
-                <label key={i.id} className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer">
-                  <div className="flex items-center gap-2">
+                <label key={i.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <input
                       type="checkbox"
                       checked={selectedForSlip.includes(i.id)}
@@ -421,7 +421,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             <FilePlus2 className="w-4 h-4 text-indigo-800" />
             <span>3. إصدار وصل قبض OPN بثلاثة أقسام (المرسوم 08-243 م. 7)</span>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">رقم الوصل</span>
               <input
@@ -460,7 +460,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الملف</span>
               <select
@@ -504,7 +504,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الوعاء / الثمن (دج)</span>
               <input
@@ -557,7 +557,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
           <p className="text-slate-600 leading-relaxed">
             مستقل تماماً عن رد ودائع SDC ولا يمسها أبداً. السقف المتاح للاسترداد مقيد بمجموع المؤونات المحصّلة على OPN لنفس الملف.
           </p>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الملف المعني</span>
               <select
@@ -595,7 +595,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">المستفيد</span>
               <input
@@ -637,7 +637,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
 
       {/* Issued OPN Receipts Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900">سجل وصولات OPN الصادرة ({receipts.length})</h3>
           <span className="text-xs text-slate-500">الأصل + نسخ مطبوعة مدموغة بـ COPIE</span>
         </div>

@@ -102,8 +102,8 @@ export default function App() {
 
   return (
     <>
-    <div role="status" dir="rtl" className="bg-amber-100 text-amber-950 p-3 text-center font-bold">نسخة معاينة غير صالحة للإنتاج أو للعمليات والوثائق المالية الرسمية.</div>
-    {persistenceError && <div role="alert" dir="rtl" className="bg-red-800 text-white p-4 font-bold">
+    <div role="status" dir="rtl" className="no-print bg-amber-100 text-amber-950 px-4 py-2 text-xs sm:text-sm text-center font-bold">نسخة معاينة غير صالحة للإنتاج أو للعمليات والوثائق المالية الرسمية.</div>
+    {persistenceError && <div role="alert" dir="rtl" className="no-print bg-red-800 text-white px-4 py-3 text-xs sm:text-sm font-bold">
       فشل الحفظ المحلي؛ العمليات اللاحقة غير مضمونة. لا تغلق الصفحة. في المتصفح فقط، صدّر بيانات المعاينة المشفرة فوراً؛ تصدير Electron متوقف. {persistenceError}
     </div>}
     <LayoutRtl

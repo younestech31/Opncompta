@@ -30,16 +30,16 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
     return (
       <section className={`bg-white border ${accentBorder} rounded-xl overflow-hidden`}>
-        <div className={`px-5 py-3.5 ${accentSub} flex items-center justify-between gap-2`}>
-          <div>
+        <div className={`px-4 sm:px-5 py-3.5 ${accentSub} flex flex-wrap items-center justify-between gap-2`}>
+          <div className="min-w-0">
             <h3 className={`text-sm font-bold ${accentText}`}>{title}</h3>
             <p className="text-xs text-slate-600 mt-0.5">{subtitle}</p>
           </div>
-          <span className="font-mono-num text-xs font-medium text-slate-700">{accNo || 'غير مهيأ'}</span>
+          <span className="font-mono-num text-xs font-medium text-slate-700 shrink-0">{accNo || 'غير مهيأ'}</span>
         </div>
 
-        <div className="p-5 space-y-3 text-sm">
-          <div className="grid grid-cols-2 gap-4">
+        <div className="p-4 sm:p-5 space-y-3 text-sm">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <div className="text-xs text-slate-500">رصيد آخر كشف خزينة (Solde relevé)</div>
               <div className="font-mono-num text-lg font-bold text-slate-900 mt-0.5">
@@ -54,7 +54,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 pt-2 border-t border-slate-100 text-xs">
             <div className="flex justify-between gap-2">
               <span className="text-slate-500">وارد قيد التحصيل:</span>
               <span className="font-mono-num text-slate-800">{formatDzd(rec.depositedNotClearedIncomingCentimes)}</span>
@@ -65,7 +65,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-600">الفرق في معادلة المطابقة (Écart):</span>
             <div className="flex items-center gap-2">
               <span
@@ -103,7 +103,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             مراقبة توازن حسابي الخزينة SDC و OPN، آجال تقديم الصكوك، البنود غير المنسوبة، وتنبيهات التسجيل والإشهار.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => onNavigate('receipts')}
@@ -172,9 +172,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Presentation Deadlines (Art. 501-503 Commercial Code) */}
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-slate-600" />
+              <Clock className="w-4 h-4 text-slate-600 shrink-0" />
               <h3 className="text-sm font-bold text-slate-900">آجال تقديم الصكوك (المواد 501–503 تجاري)</h3>
             </div>
             <span className="text-xs text-slate-500">20 / 30 / 70 يوماً</span>
@@ -218,12 +218,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         {/* Unallocated SDC Credits + Stub Gaps + Dossier Alerts */}
         <div className="space-y-5">
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">بنود SDC غير المنسوبة لملف (Non attribués)</h3>
               <button
                 type="button"
                 onClick={() => onNavigate('statements')}
-                className="text-xs font-medium text-teal-800 hover:underline"
+                className="text-xs font-medium text-teal-800 hover:underline shrink-0"
               >
                 تخصيص في الكشوف
               </button>

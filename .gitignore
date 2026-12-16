@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+*.sqlite*
+*.db*
+*.notarybak
+*.notaryenc
+release/
+.playwright-cli/
