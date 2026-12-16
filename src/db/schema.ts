@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text, primaryKey, unique } from 'drizzle-orm/sqlite-core';
+import { integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
 
 export const treasuryAccounts = sqliteTable('treasury_accounts', {
   code: text('code').primaryKey(),
@@ -133,6 +133,7 @@ export const instruments = sqliteTable('instruments', {
   partyId: integer('party_id'),
   sdcDepositId: integer('sdc_deposit_id'),
   taxClearanceDocId: integer('tax_clearance_doc_id'),
+  promoterBatchId: integer('promoter_batch_id'),
   bookId: integer('book_id'),
   chequeNumberInt: integer('cheque_number_int'),
   instrumentNumber: text('instrument_number').notNull(),
@@ -156,6 +157,45 @@ export const instruments = sqliteTable('instruments', {
   postedEntryId: integer('posted_entry_id'),
   operatorName: text('operator_name').notNull(),
   createdAt: text('created_at').notNull(),
+});
+
+export const promoterProjects = sqliteTable('promoter_projects', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  promoterPartyId: integer('promoter_party_id').notNull(),
+  projectName: text('project_name').notNull(),
+  projectRef: text('project_ref').notNull().unique(),
+  fgcmpiCertRef: text('fgcmpi_cert_ref'),
+  fgcmpiExpiresAt: text('fgcmpi_expires_at'),
+  operatorName: text('operator_name').notNull(),
+  createdAt: text('created_at').notNull(),
+});
+
+export const promoterPayoutBatches = sqliteTable('promoter_payout_batches', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  batchRef: text('batch_ref').notNull().unique(),
+  sdcAccountCode: text('sdc_account_code').notNull().default('SDC'),
+  promoterPartyId: integer('promoter_party_id').notNull(),
+  paymentMethod: text('payment_method'),
+  instrumentId: integer('instrument_id').unique(),
+  totalAmountCentimes: integer('total_amount_centimes').notNull(),
+  status: text('status').notNull(),
+  issueDate: text('issue_date'),
+  externalRef: text('external_ref'),
+  notes: text('notes'),
+  operatorName: text('operator_name').notNull(),
+  createdAt: text('created_at').notNull(),
+  issuedAt: text('issued_at'),
+  paidAt: text('paid_at'),
+  cancelledAt: text('cancelled_at'),
+});
+
+export const promoterPayoutBatchItems = sqliteTable('promoter_payout_batch_items', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  batchId: integer('batch_id').notNull(),
+  depositId: integer('deposit_id').notNull(),
+  dossierId: integer('dossier_id'),
+  projectId: integer('project_id'),
+  amountCentimes: integer('amount_centimes').notNull(),
 });
 
 export const journalEntries = sqliteTable(

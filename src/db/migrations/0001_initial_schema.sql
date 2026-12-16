@@ -206,12 +206,13 @@ CREATE TABLE IF NOT EXISTS instruments (
     REFERENCES treasury_accounts(code),
   direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
   kind TEXT NOT NULL CHECK (kind IN ('bank_cheque', 'personal_cheque', 'transfer', 'electronic', 'cash')),
-  sdc_role TEXT CHECK (sdc_role IN ('TAX_DEBT', 'CLIENT_REFUND')),
+  sdc_role TEXT CHECK (sdc_role IN ('TAX_DEBT', 'CLIENT_REFUND', 'PROMOTER_PAYOUT')),
   opn_role TEXT CHECK (opn_role IN ('REGISTRATION_TAX', 'PUBLICITY_FEE', 'OFFICE_EXPENSE', 'OPN_PROVISION_REFUND')),
   dossier_id INTEGER REFERENCES dossiers(id),
   party_id INTEGER REFERENCES parties(id),
   sdc_deposit_id INTEGER REFERENCES sdc_deposits(id),
   tax_clearance_doc_id INTEGER REFERENCES tax_clearance_docs(id),
+  promoter_batch_id INTEGER REFERENCES promoter_payout_batches(id),
   book_id INTEGER,
   cheque_number_int INTEGER,
   instrument_number TEXT NOT NULL,
@@ -237,9 +238,16 @@ CREATE TABLE IF NOT EXISTS instruments (
   posted_entry_id INTEGER,
   operator_name TEXT NOT NULL CHECK (length(trim(operator_name)) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-  CHECK (NOT (account_code = 'SDC' AND direction = 'out' AND (sdc_role IS NULL OR opn_role IS NOT NULL OR sdc_deposit_id IS NULL))),
-  CHECK (NOT (account_code = 'OPN' AND direction = 'out' AND (opn_role IS NULL OR sdc_role IS NOT NULL))),
-  CHECK (NOT (direction = 'in' AND (sdc_role IS NOT NULL OR opn_role IS NOT NULL))),
+  CHECK (NOT (
+    account_code = 'SDC' AND direction = 'out' AND (
+      sdc_role IS NULL
+      OR opn_role IS NOT NULL
+      OR (sdc_role != 'PROMOTER_PAYOUT' AND (sdc_deposit_id IS NULL OR promoter_batch_id IS NOT NULL))
+      OR (sdc_role = 'PROMOTER_PAYOUT' AND (promoter_batch_id IS NULL OR sdc_deposit_id IS NOT NULL))
+    )
+  )),
+  CHECK (NOT (account_code = 'OPN' AND direction = 'out' AND (opn_role IS NULL OR sdc_role IS NOT NULL OR promoter_batch_id IS NOT NULL))),
+  CHECK (NOT (direction = 'in' AND (sdc_role IS NOT NULL OR opn_role IS NOT NULL OR promoter_batch_id IS NOT NULL))),
   CHECK (NOT (opn_role = 'OPN_PROVISION_REFUND' AND (sdc_deposit_id IS NOT NULL OR dossier_id IS NULL))),
   CHECK (direction = 'in' OR kind = 'transfer' OR (book_id IS NOT NULL AND cheque_number_int IS NOT NULL)),
   CHECK (status NOT IN ('deposited', 'clearing') OR direction = 'out' OR deposit_slip_id IS NOT NULL),
@@ -277,7 +285,7 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   entry_date TEXT NOT NULL,
   entry_type TEXT NOT NULL CHECK (entry_type IN (
     'SDC_INCOMING_RECORDED', 'SDC_INCOMING_CLEARED', 'SDC_INCOMING_REJECTED',
-    'SDC_TAX_DEBT_PAID', 'SDC_DEPOSIT_REFUND',
+    'SDC_TAX_DEBT_PAID', 'SDC_DEPOSIT_REFUND', 'SDC_PROMOTER_PAYOUT',
     'OPN_INCOMING_RECORDED', 'OPN_INCOMING_CLEARED', 'OPN_INCOMING_REJECTED',
     'OPN_TAX_PAID', 'OPN_EXPENSE_PAID', 'OPN_PROVISION_REFUND',
     'REVERSAL'
@@ -388,10 +396,15 @@ CREATE TABLE IF NOT EXISTS sdc_deposits (
   company_rc_ref TEXT,
   company_rc_date TEXT,
   subscribed_at TEXT,
+  promoter_party_id INTEGER REFERENCES parties(id),
+  promoter_project_id INTEGER,
   operator_name TEXT NOT NULL CHECK (length(trim(operator_name)) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  CHECK (promoter_project_id IS NULL OR promoter_party_id IS NOT NULL),
   FOREIGN KEY (matched_statement_line_id, sdc_account_code)
     REFERENCES treasury_statement_lines(id, account_code),
+  FOREIGN KEY (promoter_project_id, promoter_party_id)
+    REFERENCES promoter_projects(id, promoter_party_id),
   UNIQUE (id, amount_centimes)
 );
 
@@ -452,6 +465,52 @@ CREATE TABLE IF NOT EXISTS sdc_settlements (
   CHECK (unpaid_client_debt_centimes = MAX(verified_debt_centimes - deposit_amount_centimes, 0)),
   CHECK ((tax_debt_paid_centimes = 0 AND tax_cheque_id IS NULL) OR (tax_debt_paid_centimes > 0 AND tax_cheque_id IS NOT NULL)),
   CHECK ((client_refund_centimes = 0 AND refund_cheque_id IS NULL) OR (client_refund_centimes > 0 AND refund_cheque_id IS NOT NULL))
+);
+
+-- 7B. PROMOTER PROJECTS & CONSOLIDATED SDC PAYOUT BATCHES (CLEARED FUNDS ONLY)
+CREATE TABLE IF NOT EXISTS promoter_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  promoter_party_id INTEGER NOT NULL REFERENCES parties(id),
+  project_name TEXT NOT NULL CHECK (length(trim(project_name)) > 0),
+  project_ref TEXT NOT NULL UNIQUE CHECK (length(trim(project_ref)) > 0),
+  fgcmpi_cert_ref TEXT,
+  fgcmpi_expires_at TEXT,
+  operator_name TEXT NOT NULL DEFAULT 'الموثق' CHECK (length(trim(operator_name)) > 0),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  UNIQUE (id, promoter_party_id)
+);
+
+CREATE TABLE IF NOT EXISTS promoter_payout_batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_ref TEXT NOT NULL UNIQUE CHECK (length(trim(batch_ref)) > 0),
+  sdc_account_code TEXT NOT NULL DEFAULT 'SDC' CHECK (sdc_account_code = 'SDC'),
+  promoter_party_id INTEGER NOT NULL REFERENCES parties(id),
+  payment_method TEXT CHECK (payment_method IS NULL OR payment_method IN ('cheque', 'transfer')),
+  instrument_id INTEGER UNIQUE,
+  total_amount_centimes INTEGER NOT NULL CHECK (total_amount_centimes > 0),
+  status TEXT NOT NULL CHECK (status IN ('draft', 'issued', 'paid', 'cancelled')),
+  issue_date TEXT,
+  external_ref TEXT,
+  notes TEXT,
+  operator_name TEXT NOT NULL CHECK (length(trim(operator_name)) > 0),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  issued_at TEXT,
+  paid_at TEXT,
+  cancelled_at TEXT,
+  FOREIGN KEY (instrument_id, sdc_account_code) REFERENCES instruments(id, account_code),
+  UNIQUE (id, promoter_party_id),
+  UNIQUE (id, total_amount_centimes)
+);
+
+CREATE TABLE IF NOT EXISTS promoter_payout_batch_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER NOT NULL REFERENCES promoter_payout_batches(id),
+  deposit_id INTEGER NOT NULL,
+  dossier_id INTEGER REFERENCES dossiers(id),
+  project_id INTEGER REFERENCES promoter_projects(id),
+  amount_centimes INTEGER NOT NULL CHECK (amount_centimes > 0),
+  UNIQUE (batch_id, deposit_id),
+  FOREIGN KEY (deposit_id, amount_centimes) REFERENCES sdc_deposits(id, amount_centimes)
 );
 
 -- 8. OPN RECEIPTS, DEED TAXES & OFFICE EXPENSES

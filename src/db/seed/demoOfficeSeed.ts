@@ -277,4 +277,98 @@ export function seedDemoOfficeDataIfEmpty(db: SqliteDb): void {
     isArt6Advance: false,
     operatorName: op,
   });
+
+  // Seed demo real estate promoter + 2 projects (one with expired FGCMPI warning) + VEFA in-office & on-slip deposits
+  const promoterId = service.createParty({
+    partyType: 'legal',
+    isResident: true,
+    fullName: 'شركة العمران الترقوي ش.ذ.م.م',
+    address: 'حي دالي إبراهيم، الجزائر',
+    rcNumber: '16/00-441082B22',
+    nif: '002216044108219',
+    promoterRegNumber: 'AG-PROM-2022-0419',
+    beneficialOwnerName: 'طارق بن يوسف',
+    beneficialOwnerDeclaredAt: '2026-05-10',
+    operatorName: op,
+  });
+
+  const projJasmine = service.createPromoterProject({
+    promoterPartyId: promoterId,
+    projectName: 'إقامة الياسمين — درارية',
+    projectRef: 'PRJ-YASMINE-2026',
+    fgcmpiCertRef: 'FGCMPI-2026-1140',
+    fgcmpiExpiresAt: '2028-06-30',
+    operatorName: op,
+  });
+
+  const projSahel = service.createPromoterProject({
+    promoterPartyId: promoterId,
+    projectName: 'أبراج الساحل — زرالدة',
+    projectRef: 'PRJ-SAHEL-2026',
+    fgcmpiCertRef: 'FGCMPI-2025-0782',
+    fgcmpiExpiresAt: '2026-11-30',
+    operatorName: op,
+  });
+
+  const vefaDossierId = service.createDossier({
+    dossierNumber: 'DOS-2026-021',
+    dossierType: 'vefa',
+    taxProfile: 'vefa',
+    prixDeclareCentimes: 1_800_000_000,
+    propertyRef: 'حصة سكنية B12 — إقامة الياسمين',
+    conservationFonciere: 'المحافظة العقارية للدرارية',
+    feePayerPartyId: buyerId,
+    parties: [
+      { partyId: buyerId, role: 'buyer' },
+      { partyId: promoterId, role: 'promoter' },
+    ],
+    operatorName: op,
+  });
+
+  // In-transit VEFA cheque on a separate SDC deposit slip (pending statement clearing — orange layer)
+  const vefaTransit = service.recordIncomingInstrument({
+    accountCode: 'SDC',
+    kind: 'bank_cheque',
+    dossierId: vefaDossierId,
+    partyId: buyerId,
+    promoterPartyId: promoterId,
+    promoterProjectId: projJasmine,
+    sdcDepositKind: 'vefa_installment',
+    instrumentNumber: 'CPA-902140',
+    drawerBank: 'القرض الشعبي الجزائري CPA',
+    drawerName: 'كريم منصوري',
+    payeeName: 'مكتب الأستاذة سلمى بن عمار — موثقة',
+    originZone: 'DZ',
+    amountCentimes: 40_000_000, // 400,000 DZD on deposit slip
+    issueDate: '2026-12-08',
+    markInHandImmediately: true,
+    operatorName: op,
+  });
+  service.createDepositSlipAndDeposit({
+    accountCode: 'SDC',
+    slipNumber: 'SLIP-SDC-2026-002',
+    depositedAt: '2026-12-09',
+    instrumentIds: [vefaTransit.instrumentId],
+    operatorName: op,
+  });
+
+  // In-office VEFA cheque (not yet on deposit slip — gray layer)
+  service.recordIncomingInstrument({
+    accountCode: 'SDC',
+    kind: 'bank_cheque',
+    dossierId: vefaDossierId,
+    partyId: buyerId,
+    promoterPartyId: promoterId,
+    promoterProjectId: projSahel,
+    sdcDepositKind: 'vefa_installment',
+    instrumentNumber: 'BDL-331090',
+    drawerBank: 'بنك التنمية المحلية BDL',
+    drawerName: 'كريم منصوري',
+    payeeName: 'مكتب الأستاذة سلمى بن عمار — موثقة',
+    originZone: 'DZ',
+    amountCentimes: 25_000_000, // 250,000 DZD in office
+    issueDate: '2026-12-01',
+    markInHandImmediately: true,
+    operatorName: op,
+  });
 }

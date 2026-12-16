@@ -9,7 +9,9 @@ import {
   AuditJournalPage,
   assertReversalTargetMatchesWorkspace,
 } from '../../pages/AuditJournalPage';
+import { LayoutRtl } from '../../components/LayoutRtl';
 import { InstrumentsPage } from '../../pages/InstrumentsPage';
+import { PromotersPage } from '../../pages/PromotersPage';
 import { ReceiptsDepositPage } from '../../pages/ReceiptsDepositPage';
 import { StatementsPage } from '../../pages/StatementsPage';
 import { TodayDashboard } from '../../pages/TodayDashboard';
@@ -277,6 +279,79 @@ describe('LedgerWorkspace isolation, hotkeys, and view persistence', () => {
 
       // 7. Switching workspaces never calls recording methods, and FEE_BRIDGE remains permanently blocked
       expect(() => service.invokeStub('FEE_BRIDGE', 'الموثق')).toThrowError(DomainComplianceError);
+
+      // 8. Promoters tab ('promoters') is strictly allowed in SDC and excluded from OPN navigation and state
+      let opnBlockedState = reduceLedgerWorkspaceState(state, { type: 'ENTER_ACCOUNT', account: 'OPN' });
+      opnBlockedState = reduceLedgerWorkspaceState(opnBlockedState, { type: 'SELECT_ACCOUNT_TAB', tab: 'promoters' });
+      expect(getActiveNavTab(opnBlockedState)).toBe('today');
+
+      const sdcAllowedState = reduceLedgerWorkspaceState(state, {
+        type: 'ENTER_ACCOUNT',
+        account: 'SDC',
+        tab: 'promoters',
+      });
+      expect(getActiveNavTab(sdcAllowedState)).toBe('promoters');
+
+      const sdcLayoutHtml = renderToStaticMarkup(
+        React.createElement(LayoutRtl, {
+          activeAccount: 'SDC',
+          lastAccount: 'SDC',
+          activeTab: 'promoters',
+          onSelectAccount: noop,
+          onSelectAccountTab: noop,
+          onSelectSharedTab: noop,
+          sdcAccountNumber: 'SDC-001',
+          opnAccountNumber: 'OPN-001',
+          sdcIsDeficit: false,
+          opnIsDeficit: false,
+          announcement: '',
+          notaryName: 'مكتب تجريبي',
+          wilayaTreasury: 'الجزائر',
+          operatorName: 'الموثق',
+          onChangeOperatorName: noop,
+          configTodoCount: 0,
+          blockedAttemptsCount: 0,
+          feedback: null,
+          onDismissFeedback: noop,
+          children: React.createElement(PromotersPage, {
+            service,
+            operatorName: 'الموثق',
+            draft: state.drafts.SDC.promoters,
+            onUpdateDraft: noop,
+            onRefresh: noop,
+            onSuccess: noop,
+            onError: noop,
+          }),
+        })
+      );
+      expect(sdcLayoutHtml).toContain('nav-promoters');
+      expect(sdcLayoutHtml).toContain('workspace-promoters-SDC');
+
+      const opnLayoutHtml = renderToStaticMarkup(
+        React.createElement(LayoutRtl, {
+          activeAccount: 'OPN',
+          lastAccount: 'OPN',
+          activeTab: 'today',
+          onSelectAccount: noop,
+          onSelectAccountTab: noop,
+          onSelectSharedTab: noop,
+          sdcAccountNumber: 'SDC-001',
+          opnAccountNumber: 'OPN-001',
+          sdcIsDeficit: false,
+          opnIsDeficit: false,
+          announcement: '',
+          notaryName: 'مكتب تجريبي',
+          wilayaTreasury: 'الجزائر',
+          operatorName: 'الموثق',
+          onChangeOperatorName: noop,
+          configTodoCount: 0,
+          blockedAttemptsCount: 0,
+          feedback: null,
+          onDismissFeedback: noop,
+          children: React.createElement('div'),
+        })
+      );
+      expect(opnLayoutHtml).not.toContain('nav-promoters');
     } finally {
       adapter.close();
     }

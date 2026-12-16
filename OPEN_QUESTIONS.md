@@ -21,12 +21,14 @@
 
 ---
 
-## 3. Non-Tax-Debt `SDC` Disbursements (`DISTRIBUTION`, `LOAN_RELEASE`, `PROMOTEUR_BATCH`)
+## 3. Non-Tax-Debt `SDC` Disbursements (`DISTRIBUTION`, `LOAN_RELEASE`, `PROMOTEUR_BATCH`) & Approved `PROMOTER_PAYOUT` Exception
 - **Conflicting sections:**
   - *Authoritative (Sec. 1–4):* Header box (*«لا يُصرف منه شيء، إلا دين الزبون لدى قباضة الضرائب... ويُرد الباقي»*), Sec. 1, Sec. 2.3, Sec. 3.2, Sec. 3.5, Sec. 4.1, Sec. 4.2, Sec. 4.5, Sec. 4.6 (*«كشف الرهون ودين البنك المرتهن لا يُقطعان من SDC»*).
   - *Reference (Sec. 5–14):* Sec. 5.4, Sec. 6.5, Sec. 8.2–8.5, Sec. 9.4, Sec. 12.1 (`Distribution`, `PromoteurBatch`, `Loan`), Sec. 12.3 (#5, #6), Sec. 14.
-- **Decision & Open Question:** Reading A governs v1. `SDC` is strictly a tax-hold escrow (`TAX_DEBT` cheque + `CLIENT_REFUND` cheque only). `Distribution`, `LoanRelease`, and `PromoteurBatch` remain **disabled stubs** (`DISABLED_CONFLICT`).
-- **Question for Notary:** Confirm whether any statutory/regulatory text or Treasury instruction authorizes `SDC` multi-payee sale distributions, mortgage payoffs, or VEFA promoter batches, or if those stay permanently outside `SDC`.
+- **Decision (Updated for Promoters Module v1):**
+  - **Narrowed Approval (`PROMOTER_PAYOUT`):** Within `SDC` only, the notary may issue **one consolidated SDC cheque or outgoing transfer** (`sdc_role = 'PROMOTER_PAYOUT'`) payable strictly to the legal entity name of **one** real-estate promoter (`مرقي عقاري`), summing **only statement-cleared, unreserved green deposits** (`status = 'suspended'`, incoming instrument `'cleared'`) across one or several projects of that promoter, with **zero deductions, zero splitting, and zero Decree 13-431 milestone/5% retentions**.
+  - **Still Disabled (`DISABLED_CONFLICT`):** `DISTRIBUTION` (seller/mortgagee/creditor payouts on `vente_ancien`), general `LOAN_RELEASE`, `PROMOTEUR_BATCH` (automatic Decree 13-431 percentages/5% retention), `FEE_BRIDGE`, `SELLER_CAPITAL_GAINS`, and `ESCROW_4_7_4_8` remain closed.
+- **Question for Notary:** Keep `DISTRIBUTION`, mortgage debt deductions, and Decree 13-431 retention logic disabled unless backed by explicit statutory/regulatory authorization.
 
 ---
 

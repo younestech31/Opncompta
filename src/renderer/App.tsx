@@ -12,6 +12,7 @@ import { StatementsPage } from './pages/StatementsPage';
 import { TariffsPage } from './pages/TariffsPage';
 import { AuditJournalPage } from './pages/AuditJournalPage';
 import { DisabledModulesPage } from './pages/DisabledModulesPage';
+import { PromotersPage } from './pages/PromotersPage';
 import {
   getActiveNavTab,
   getWorkspaceAnnouncement,
@@ -248,6 +249,17 @@ export default function App() {
                 ? updateSdcDraft('statements', patch)
                 : updateOpnDraft('statements', patch)
             }
+            onRefresh={refresh}
+            onSuccess={handleSuccess}
+            onError={handleError}
+          />
+        )}
+        {activeAccount === 'SDC' && activeTab === 'promoters' && (
+          <PromotersPage
+            service={service}
+            operatorName={operatorName}
+            draft={workspace.drafts.SDC.promoters}
+            onUpdateDraft={(patch) => updateSdcDraft('promoters', patch)}
             onRefresh={refresh}
             onSuccess={handleSuccess}
             onError={handleError}

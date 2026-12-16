@@ -101,7 +101,7 @@ BEGIN
   END;
   SELECT CASE
     WHEN NEW.account_code = 'SDC'
-     AND NEW.entry_type NOT IN ('SDC_INCOMING_RECORDED', 'SDC_INCOMING_CLEARED', 'SDC_INCOMING_REJECTED', 'SDC_TAX_DEBT_PAID', 'SDC_DEPOSIT_REFUND', 'REVERSAL')
+     AND NEW.entry_type NOT IN ('SDC_INCOMING_RECORDED', 'SDC_INCOMING_CLEARED', 'SDC_INCOMING_REJECTED', 'SDC_TAX_DEBT_PAID', 'SDC_DEPOSIT_REFUND', 'SDC_PROMOTER_PAYOUT', 'REVERSAL')
       THEN RAISE(ABORT, 'ERR_INVALID_ENTRY_TYPE_FOR_SDC')
     WHEN NEW.account_code = 'OPN'
      AND NEW.entry_type NOT IN ('OPN_INCOMING_RECORDED', 'OPN_INCOMING_CLEARED', 'OPN_INCOMING_REJECTED', 'OPN_TAX_PAID', 'OPN_EXPENSE_PAID', 'OPN_PROVISION_REFUND', 'REVERSAL')
@@ -199,20 +199,56 @@ BEGIN
     ) THEN RAISE(ABORT, 'ERR_OPN_REFUND_EXCEEDS_CLEARED_DOSSIER_PROVISIONS')
   END;
 
-  -- SDC outgoing disbursement gates (§5 & §6)
+  -- SDC single-deposit outgoing disbursement gates (§5 & §6; exempted for consolidated PROMOTER_PAYOUT batches)
   SELECT CASE
-    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND (
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role != 'PROMOTER_PAYOUT' AND (
       (SELECT deposit_kind FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) = 'arrhes'
     ) THEN RAISE(ABORT, 'ERR_SDC_ARRHES_DISBURSEMENT_DISABLED')
-    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND (
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role != 'PROMOTER_PAYOUT' AND (
       (SELECT deposit_kind FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) = 'loan_deposit'
     ) THEN RAISE(ABORT, 'ERR_SDC_LOAN_DEPOSIT_LOCKED')
-    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND (
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role != 'PROMOTER_PAYOUT' AND (
       (SELECT status FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) NOT IN ('tax_verified', 'suspended')
       OR (SELECT release_condition_met FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) != 1
       OR (SELECT status FROM instruments WHERE id = (SELECT incoming_instrument_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)) != 'cleared'
       OR (SELECT posted_entry_id FROM instruments WHERE id = (SELECT incoming_instrument_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)) IS NULL
     ) THEN RAISE(ABORT, 'ERR_SDC_OUTGOING_REQUIRES_CLEARED_FUNDS_AND_TAX_DOC')
+  END;
+
+  -- Consolidated PROMOTER_PAYOUT gates: single legal promoter, cleared green unreserved deposits only, exact sum
+  SELECT CASE
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role = 'PROMOTER_PAYOUT' AND (
+      NEW.promoter_batch_id IS NULL
+      OR (SELECT status FROM promoter_payout_batches WHERE id = NEW.promoter_batch_id) != 'draft'
+      OR (SELECT instrument_id FROM promoter_payout_batches WHERE id = NEW.promoter_batch_id) IS NOT NULL
+      OR (SELECT party_type FROM parties WHERE id = (SELECT promoter_party_id FROM promoter_payout_batches WHERE id = NEW.promoter_batch_id)) != 'legal'
+      OR NEW.payee_name != (SELECT full_name FROM parties WHERE id = (SELECT promoter_party_id FROM promoter_payout_batches WHERE id = NEW.promoter_batch_id))
+      OR (SELECT COUNT(*) FROM promoter_payout_batch_items WHERE batch_id = NEW.promoter_batch_id) = 0
+      OR NEW.amount_centimes != (SELECT total_amount_centimes FROM promoter_payout_batches WHERE id = NEW.promoter_batch_id)
+      OR NEW.amount_centimes != (SELECT COALESCE(SUM(amount_centimes), 0) FROM promoter_payout_batch_items WHERE batch_id = NEW.promoter_batch_id)
+      OR EXISTS (
+        SELECT 1 FROM instruments
+        WHERE promoter_batch_id = NEW.promoter_batch_id AND status NOT IN ('cancelled', 'rejected')
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM promoter_payout_batch_items bi
+        JOIN sdc_deposits d ON d.id = bi.deposit_id
+        JOIN instruments inc ON inc.id = d.incoming_instrument_id
+        LEFT JOIN dossiers dos ON dos.id = d.dossier_id
+        WHERE bi.batch_id = NEW.promoter_batch_id
+          AND (
+            d.status != 'suspended'
+            OR d.deposit_kind IN ('arrhes', 'loan_deposit')
+            OR d.promoter_party_id IS NULL
+            OR d.promoter_party_id != (SELECT promoter_party_id FROM promoter_payout_batches WHERE id = NEW.promoter_batch_id)
+            OR d.matched_statement_line_id IS NULL
+            OR inc.status != 'cleared'
+            OR inc.posted_entry_id IS NULL
+            OR dos.dossier_type = 'vente_ancien'
+          )
+      )
+    ) THEN RAISE(ABORT, 'ERR_SDC_PROMOTER_PAYOUT_INVALID')
   END;
 
   SELECT CASE
@@ -323,13 +359,69 @@ BEGIN
       NEW.matched_statement_line_id IS NULL
       OR (SELECT status FROM instruments WHERE id = NEW.incoming_instrument_id) != 'cleared'
     ) THEN RAISE(ABORT, 'ERR_DEPOSIT_SUSPENDED_REQUIRES_CLEARED_STATEMENT_MATCH')
-    WHEN NEW.status = 'settled' AND (
-      NOT EXISTS (SELECT 1 FROM sdc_settlements WHERE deposit_id = NEW.id)
+    WHEN NEW.status = 'settled' AND NOT (
+      (
+        EXISTS (SELECT 1 FROM sdc_settlements WHERE deposit_id = NEW.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM instruments
+          WHERE sdc_deposit_id = NEW.id AND direction = 'out' AND status NOT IN ('cleared', 'cancelled')
+        )
+      )
       OR EXISTS (
-        SELECT 1 FROM instruments
-        WHERE sdc_deposit_id = NEW.id AND direction = 'out' AND status NOT IN ('cleared', 'cancelled')
+        SELECT 1
+        FROM promoter_payout_batch_items bi
+        JOIN promoter_payout_batches b ON b.id = bi.batch_id
+        JOIN instruments inst ON inst.id = b.instrument_id
+        WHERE bi.deposit_id = NEW.id
+          AND b.status = 'paid'
+          AND inst.account_code = 'SDC'
+          AND inst.sdc_role = 'PROMOTER_PAYOUT'
+          AND inst.status = 'cleared'
+          AND inst.clearance_date IS NOT NULL
       )
     ) THEN RAISE(ABORT, 'ERR_DEPOSIT_SETTLED_REQUIRES_CLEARED_OUTGOING')
+  END;
+END;
+
+-- Rule: Promoter projects require a legal entity
+CREATE TRIGGER IF NOT EXISTS trg_promoter_project_legal_only
+BEFORE INSERT ON promoter_projects
+BEGIN
+  SELECT CASE
+    WHEN (SELECT party_type FROM parties WHERE id = NEW.promoter_party_id) != 'legal'
+      THEN RAISE(ABORT, 'ERR_PROMOTER_MUST_BE_LEGAL_ENTITY')
+  END;
+END;
+
+-- Rule: Promoter batch items only accept cleared green unreserved deposits for the same legal promoter (never arrhes/loan_deposit/vente_ancien)
+CREATE TRIGGER IF NOT EXISTS trg_promoter_batch_item_insert_guard
+BEFORE INSERT ON promoter_payout_batch_items
+BEGIN
+  SELECT CASE
+    WHEN (SELECT status FROM promoter_payout_batches WHERE id = NEW.batch_id) != 'draft'
+      THEN RAISE(ABORT, 'ERR_PROMOTER_BATCH_LOCKED')
+    WHEN (SELECT party_type FROM parties WHERE id = (SELECT promoter_party_id FROM promoter_payout_batches WHERE id = NEW.batch_id)) != 'legal'
+      THEN RAISE(ABORT, 'ERR_PROMOTER_MUST_BE_LEGAL_ENTITY')
+    WHEN (SELECT deposit_kind FROM sdc_deposits WHERE id = NEW.deposit_id) = 'arrhes'
+      THEN RAISE(ABORT, 'ERR_SDC_ARRHES_DISBURSEMENT_DISABLED')
+    WHEN (SELECT deposit_kind FROM sdc_deposits WHERE id = NEW.deposit_id) = 'loan_deposit'
+      THEN RAISE(ABORT, 'ERR_SDC_LOAN_DEPOSIT_LOCKED')
+    WHEN (SELECT status FROM sdc_deposits WHERE id = NEW.deposit_id) != 'suspended'
+      OR (SELECT matched_statement_line_id FROM sdc_deposits WHERE id = NEW.deposit_id) IS NULL
+      OR (SELECT status FROM instruments WHERE id = (SELECT incoming_instrument_id FROM sdc_deposits WHERE id = NEW.deposit_id)) != 'cleared'
+      THEN RAISE(ABORT, 'ERR_PROMOTER_REQUIRES_CLEARED_GREEN_DEPOSIT')
+    WHEN (SELECT promoter_party_id FROM sdc_deposits WHERE id = NEW.deposit_id) IS NULL
+      OR (SELECT promoter_party_id FROM sdc_deposits WHERE id = NEW.deposit_id) != (SELECT promoter_party_id FROM promoter_payout_batches WHERE id = NEW.batch_id)
+      THEN RAISE(ABORT, 'ERR_PROMOTER_MIXED_OR_MISSING_PROMOTER')
+    WHEN (SELECT dossier_type FROM dossiers WHERE id = (SELECT dossier_id FROM sdc_deposits WHERE id = NEW.deposit_id)) = 'vente_ancien'
+      THEN RAISE(ABORT, 'ERR_PROMOTER_FORBIDDEN_ON_VENTE_ANCIEN')
+    WHEN EXISTS (
+      SELECT 1
+      FROM promoter_payout_batch_items bi
+      JOIN promoter_payout_batches b ON b.id = bi.batch_id
+      WHERE bi.deposit_id = NEW.deposit_id
+        AND b.status IN ('draft', 'issued', 'paid')
+    ) THEN RAISE(ABORT, 'ERR_PROMOTER_DEPOSIT_ALREADY_RESERVED')
   END;
 END;
 

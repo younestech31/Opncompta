@@ -3,7 +3,7 @@ import { InstrumentKind, OpnIntakeTarget, OpnOutgoingRole } from '../../domain/i
 import { ReceiptStatus } from '../../domain/receipt';
 import { SdcDepositKind, SdcExemptionBasis } from '../../domain/sdcSettlement';
 import { TaxProfile } from '../../domain/tariffs';
-import { ACCOUNT_TAB_IDS, AccountTabId, SHARED_TAB_IDS, SharedTabId } from '../types';
+import { ACCOUNT_TAB_IDS, AccountTabId, isAccountTabAllowedForAccount, SHARED_TAB_IDS, SharedTabId } from '../types';
 
 export const LEDGER_WORKSPACE_STORAGE_KEY = 'opncompta.ui.ledger_workspace.v1';
 
@@ -15,6 +15,8 @@ export interface SdcReceiptDraft {
   dossierId: string;
   partyId: string;
   beneficiaryPartyId: string;
+  promoterPartyId: string;
+  promoterProjectId: string;
   instrumentNumber: string;
   externalRef: string;
   amountDzd: string;
@@ -106,7 +108,24 @@ export interface SdcStatementDraft extends AccountStatementDraft {
   attrDossierId: string;
   attrPartyId: string;
   attrBeneficiaryPartyId: string;
+  attrPromoterPartyId: string;
+  attrPromoterProjectId: string;
   attrKind: SdcDepositKind;
+}
+
+export interface SdcPromotersDraft {
+  subView: 'directory' | 'review' | 'payout';
+  selectedPromoterPartyId: string;
+  selectedProjectId: string;
+  filterPeriodMonth: string;
+  filterLayer: string;
+  selectedDepositIds: number[];
+  activeBatchId: number | null;
+  paymentMethod: 'cheque' | 'transfer';
+  sdcBookId: string;
+  externalRef: string;
+  issueDate: string;
+  notes: string;
 }
 
 export interface AccountJournalDraft {
@@ -116,6 +135,7 @@ export interface AccountJournalDraft {
 export interface SdcWorkspaceDrafts {
   receipts: SdcReceiptDraft;
   instruments: SdcInstrumentsDraft;
+  promoters: SdcPromotersDraft;
   statements: SdcStatementDraft;
   journal: AccountJournalDraft;
 }
@@ -173,6 +193,8 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
           dossierId: '',
           partyId: '',
           beneficiaryPartyId: '',
+          promoterPartyId: '',
+          promoterProjectId: '',
           instrumentNumber: '',
           externalRef: '',
           amountDzd: '',
@@ -206,6 +228,20 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
           settleBookId: '',
           transferRef: '',
         },
+        promoters: {
+          subView: 'directory',
+          selectedPromoterPartyId: '',
+          selectedProjectId: '',
+          filterPeriodMonth: '',
+          filterLayer: 'all',
+          selectedDepositIds: [],
+          activeBatchId: null,
+          paymentMethod: 'cheque',
+          sdcBookId: '',
+          externalRef: '',
+          issueDate: todayIso,
+          notes: '',
+        },
         statements: {
           periodMonth: '',
           openingDzd: '',
@@ -216,6 +252,8 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
           attrDossierId: '',
           attrPartyId: '',
           attrBeneficiaryPartyId: '',
+          attrPromoterPartyId: '',
+          attrPromoterProjectId: '',
           attrKind: 'contract_deposit',
         },
         journal: {
@@ -285,7 +323,8 @@ export function reduceLedgerWorkspaceState(
 ): LedgerWorkspaceState {
   switch (action.type) {
     case 'ENTER_ACCOUNT': {
-      const nextTab = action.tab ?? state.tabByAccount[action.account];
+      const requestedTab = action.tab ?? state.tabByAccount[action.account];
+      const nextTab = isAccountTabAllowedForAccount(action.account, requestedTab) ? requestedTab : 'today';
       return {
         ...state,
         activeAccount: action.account,
@@ -305,13 +344,14 @@ export function reduceLedgerWorkspaceState(
     }
     case 'SELECT_ACCOUNT_TAB': {
       const targetAccount = state.activeAccount ?? state.lastAccount;
+      const nextTab = isAccountTabAllowedForAccount(targetAccount, action.tab) ? action.tab : 'today';
       return {
         ...state,
         activeAccount: targetAccount,
         lastAccount: targetAccount,
         tabByAccount: {
           ...state.tabByAccount,
-          [targetAccount]: action.tab,
+          [targetAccount]: nextTab,
         },
       };
     }
@@ -421,7 +461,10 @@ export function loadLedgerWorkspaceFromSession(
     const rawTabs = (parsed.tabByAccount && typeof parsed.tabByAccount === 'object' ? parsed.tabByAccount : {}) as Record<string, unknown>;
     const tabByAccount: Record<AccountCode, AccountTabId> = {
       SDC: isAccountTab(rawTabs.SDC) ? rawTabs.SDC : base.tabByAccount.SDC,
-      OPN: isAccountTab(rawTabs.OPN) ? rawTabs.OPN : base.tabByAccount.OPN,
+      OPN:
+        isAccountTab(rawTabs.OPN) && isAccountTabAllowedForAccount('OPN', rawTabs.OPN)
+          ? rawTabs.OPN
+          : base.tabByAccount.OPN,
     };
 
     const rawDrafts = (parsed.drafts && typeof parsed.drafts === 'object' ? parsed.drafts : {}) as Record<string, unknown>;
@@ -437,6 +480,7 @@ export function loadLedgerWorkspaceFromSession(
         SDC: {
           receipts: mergePlainObject(base.drafts.SDC.receipts, rawSdc.receipts),
           instruments: mergePlainObject(base.drafts.SDC.instruments, rawSdc.instruments),
+          promoters: mergePlainObject(base.drafts.SDC.promoters, rawSdc.promoters),
           statements: mergePlainObject(base.drafts.SDC.statements, rawSdc.statements),
           journal: mergePlainObject(base.drafts.SDC.journal, rawSdc.journal),
         },

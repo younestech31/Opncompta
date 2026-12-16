@@ -39,6 +39,7 @@ const ACCOUNT_NAV_ITEMS: Record<AccountCode, AccountNavItem[]> = {
     { id: 'today', labelAr: 'اليوم والتنبيهات — SDC', labelFr: 'Aujourd’hui SDC', icon: Home },
     { id: 'receipts', labelAr: 'قبض الودائع وقسيمة الإيداع', labelFr: 'Dépôts & Bordereaux SDC', icon: Receipt },
     { id: 'instruments', labelAr: 'الصكوك والتسوية الجبائية', labelFr: 'Règlement fiscal SDC', icon: FileText },
+    { id: 'promoters', labelAr: 'المُرقون العقاريون والشيك الموحد', labelFr: 'Promoteurs · Chèque groupé SDC', icon: Building2 },
     { id: 'statements', labelAr: 'كشف ومطابقة SDC', labelFr: 'Relevé & Non attribués', icon: FileSpreadsheet },
     { id: 'journal', labelAr: 'يومية SDC وسجل الامتثال', labelFr: 'Journal & Conformité SDC', icon: BookOpen },
   ],

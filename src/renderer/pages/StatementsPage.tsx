@@ -45,6 +45,13 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
   const unallocated = isSdc
     ? service.getTodayDashboard(new Date().toISOString().slice(0, 10)).unallocatedSdcItems
     : [];
+  const promoterSummaries = isSdc ? service.getPromoterSummaries() : [];
+  const promoterProjects = isSdc ? service.getPromoterProjects() : [];
+  const attrPromoterEligible =
+    isSdc && sdcDraft.attrKind !== 'price_fifth' && sdcDraft.attrKind !== 'arrhes';
+  const filteredAttrProjects = sdcDraft.attrPromoterPartyId
+    ? promoterProjects.filter((p) => p.promoterPartyId === Number(sdcDraft.attrPromoterPartyId))
+    : [];
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -97,10 +104,14 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
         dossierId: sdcDraft.attrDossierId ? Number(sdcDraft.attrDossierId) : null,
         partyId: Number(sdcDraft.attrPartyId || defaultPartyId),
         beneficiaryPartyId: sdcDraft.attrBeneficiaryPartyId ? Number(sdcDraft.attrBeneficiaryPartyId) : null,
+        promoterPartyId:
+          attrPromoterEligible && sdcDraft.attrPromoterPartyId ? Number(sdcDraft.attrPromoterPartyId) : null,
+        promoterProjectId:
+          attrPromoterEligible && sdcDraft.attrPromoterProjectId ? Number(sdcDraft.attrPromoterProjectId) : null,
         depositKind: sdcDraft.attrKind,
         operatorName,
       });
-      onUpdateDraft({ attrUnallocId: null });
+      onUpdateDraft({ attrUnallocId: null, attrPromoterPartyId: '', attrPromoterProjectId: '' });
       onRefresh();
       onSuccess('تمت نسبة البند غير المخصص في كشف SDC كتحويل مباشر إلى وديعة الزبون والملف بنجاح.');
     } catch (err) {
@@ -393,6 +404,45 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                     ))}
                 </select>
               </label>
+              {attrPromoterEligible && (
+                <>
+                  <label className="space-y-1 md:col-span-2">
+                    <span className="text-slate-600 block">المرقي العقاري (اختياري)</span>
+                    <select
+                      value={sdcDraft.attrPromoterPartyId}
+                      data-testid="unalloc-promoter-select"
+                      onChange={(e) =>
+                        onUpdateDraft({ attrPromoterPartyId: e.target.value, attrPromoterProjectId: '' })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">غير منسوب لمرقٍ</option>
+                      {promoterSummaries.map((pr) => (
+                        <option key={pr.partyId} value={pr.partyId}>
+                          {pr.fullName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 md:col-span-2">
+                    <span className="text-slate-600 block">مشروع الترقية (اختياري)</span>
+                    <select
+                      value={sdcDraft.attrPromoterProjectId}
+                      data-testid="unalloc-promoter-project-select"
+                      disabled={!sdcDraft.attrPromoterPartyId}
+                      onChange={(e) => onUpdateDraft({ attrPromoterProjectId: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                    >
+                      <option value="">اختر المشروع</option>
+                      {filteredAttrProjects.map((proj) => (
+                        <option key={proj.id} value={proj.id}>
+                          {proj.projectName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
               <div className="flex gap-2">
                 <button type="submit" className="px-3 py-2 rounded-lg bg-teal-800 text-white font-medium">
                   تثبيت النسبة

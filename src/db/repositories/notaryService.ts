@@ -54,6 +54,15 @@ import {
 import { normalizeStatementRows, RawStatementRow, StatementLineRecord, validateStatementLineMatch } from '../../domain/statements';
 import { DisabledFeatureKey, invokeDisabledStub } from '../../domain/stubs';
 import {
+  classifyPromoterDepositLayer,
+  evaluateFgcmpiAlert,
+  FgcmpiAlertInfo,
+  PromoterBatchAnnexRow,
+  PromoterBatchCandidateDeposit,
+  PromoterDepositLayer,
+  validatePromoterBatchSelection,
+} from '../../domain/promoters';
+import {
   calculateDossierQuote,
   DossierQuoteResult,
   TariffBracket,
@@ -91,6 +100,16 @@ export interface TodayDashboardData {
     label: string;
   }>;
   dossierAlerts: DossierDeadlineAlert[];
+  fgcmpiAlerts: Array<{
+    projectId: number;
+    promoterPartyId: number;
+    promoterName: string;
+    projectName: string;
+    projectRef: string;
+    fgcmpiCertRef: string | null;
+    fgcmpiExpiresAt: string | null;
+    alert: FgcmpiAlertInfo;
+  }>;
   configTodoWarnings: string[];
   recentBlockedAttemptsCount: number;
 }
@@ -778,8 +797,33 @@ export class NotaryService {
     );
   }
 
-  /** Payment is confirmed only when active outgoing instruments for all positive settlement roles are cleared against SDC statement debit lines. */
+  /** Payment is confirmed only when active outgoing instruments (tax/refund or consolidated promoter payout) are cleared against SDC statement debit lines. */
   private areSettlementChequesConfirmed(depositId: number): boolean {
+    const promoterPaidInst = this.db.get<{ id: number }>(
+      `SELECT i.id
+       FROM promoter_payout_batch_items pbi
+       JOIN promoter_payout_batches pb ON pb.id = pbi.batch_id
+       JOIN instruments i ON i.id = pb.instrument_id AND i.promoter_batch_id = pb.id
+       JOIN journal_entries j ON j.id = i.posted_entry_id AND j.instrument_id = i.id
+         AND j.account_code = i.account_code AND j.amount_centimes = i.amount_centimes
+       WHERE pbi.deposit_id = ?
+         AND pb.status = 'paid'
+         AND i.account_code = 'SDC'
+         AND i.direction = 'out'
+         AND i.sdc_role = 'PROMOTER_PAYOUT'
+         AND i.status = 'cleared'
+         AND i.clearance_date IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM treasury_statement_lines l
+           WHERE l.account_code = i.account_code AND l.direction = 'debit'
+             AND l.amount_centimes = i.amount_centimes AND l.line_date = i.clearance_date
+             AND l.matched_journal_entry_id = i.posted_entry_id
+         )
+       ORDER BY pb.id DESC LIMIT 1`,
+      [depositId]
+    );
+    if (promoterPaidInst) return true;
+
     const settlement = this.db.get<{
       tax_debt_paid_centimes: number;
       client_refund_centimes: number;
@@ -887,12 +931,77 @@ export class NotaryService {
     return matched?.party_id ?? payerPartyId;
   }
 
+  private resolvePromoterAttribution(params: {
+    dossierId: number | null | undefined;
+    depositKind: SdcDepositKind | string;
+    promoterPartyId?: number | null;
+    promoterProjectId?: number | null;
+  }): { promoterPartyId: number | null; promoterProjectId: number | null } {
+    let promoterPartyId = params.promoterPartyId ?? null;
+    const promoterProjectId = params.promoterProjectId ?? null;
+
+    if (promoterProjectId !== null) {
+      const proj = this.db.get<{ id: number; promoter_party_id: number }>(
+        `SELECT id, promoter_party_id FROM promoter_projects WHERE id = ?`,
+        [promoterProjectId]
+      );
+      if (!proj) {
+        throw new DomainComplianceError(
+          'ERR_PROMOTER_MIXED_OR_MISSING_PROMOTER',
+          'SDC',
+          params.dossierId ?? null,
+          { promoterProjectId },
+          'مشروع الترقية العقارية المختار غير موجود.'
+        );
+      }
+      if (promoterPartyId !== null && proj.promoter_party_id !== promoterPartyId) {
+        throw new DomainComplianceError(
+          'ERR_PROMOTER_MIXED_OR_MISSING_PROMOTER',
+          'SDC',
+          params.dossierId ?? null,
+          { promoterPartyId, promoterProjectId, expectedPromoterId: proj.promoter_party_id },
+          'المشروع المختار لا يتبع للمرقي العقاري المحدد.'
+        );
+      }
+      promoterPartyId = proj.promoter_party_id;
+    }
+
+    if (promoterPartyId === null && params.dossierId && params.depositKind === 'vefa_installment') {
+      const linked = this.db.get<{ party_id: number }>(
+        `SELECT dp.party_id
+         FROM dossier_parties dp
+         JOIN parties p ON p.id = dp.party_id
+         WHERE dp.dossier_id = ? AND dp.role = 'promoter' AND p.party_type = 'legal'
+         ORDER BY dp.rowid ASC LIMIT 1`,
+        [params.dossierId]
+      );
+      if (linked) promoterPartyId = linked.party_id;
+    }
+
+    if (promoterPartyId !== null) {
+      const party = this.db.get<{ party_type: string }>(`SELECT party_type FROM parties WHERE id = ?`, [promoterPartyId]);
+      if (!party || party.party_type !== 'legal') {
+        throw new DomainComplianceError(
+          'ERR_PROMOTER_MUST_BE_LEGAL_ENTITY',
+          'SDC',
+          params.dossierId ?? null,
+          { promoterPartyId },
+          'المرقي العقاري يجب أن يكون شخصاً معنوياً مسجلاً (شركة).'
+        );
+      }
+    }
+
+    return { promoterPartyId, promoterProjectId };
+  }
+
   public recordIncomingInstrument(params: {
     accountCode: AccountCode;
     kind: InstrumentKind;
     dossierId?: number | null;
     partyId: number;
     beneficiaryPartyId?: number | null;
+    promoterPartyId?: number | null;
+    promoterProjectId?: number | null;
     sdcDepositKind?: SdcDepositKind | string;
     opnIntakeTarget?: OpnIntakeTarget;
     opnReceiptRef?: string | null;
@@ -954,6 +1063,23 @@ export class NotaryService {
         );
         if (params.accountCode === 'SDC') {
           assertSdcDepositKindAllowedInV1(effectiveDepositKind);
+          if (params.promoterPartyId != null || params.promoterProjectId != null) {
+            if (dossier?.dossier_type === 'vente_ancien' || effectiveDepositKind === 'price_fifth') {
+              throw new DomainComplianceError(
+                'ERR_PROMOTER_FORBIDDEN_ON_VENTE_ANCIEN',
+                'SDC',
+                params.dossierId ?? null,
+                { dossierType: dossier?.dossier_type ?? null, effectiveDepositKind },
+                'ممنوع ربط وديعة البيع العادي (خُمس الثمن) بالمرقي العقاري.'
+              );
+            }
+            this.resolvePromoterAttribution({
+              dossierId: params.dossierId,
+              depositKind: effectiveDepositKind,
+              promoterPartyId: params.promoterPartyId,
+              promoterProjectId: params.promoterProjectId,
+            });
+          }
         }
         const validation = validateIncomingInstrument({
           accountCode: params.accountCode,
@@ -1045,24 +1171,37 @@ export class NotaryService {
               )?.cnt ?? 0
             : 0;
           const depositKindTyped = effectiveDepositKind as SdcDepositKind;
+          const promoterAttrs =
+            dossier?.dossier_type === 'vente_ancien' || depositKindTyped === 'price_fifth'
+              ? { promoterPartyId: null, promoterProjectId: null }
+              : this.resolvePromoterAttribution({
+                  dossierId: params.dossierId,
+                  depositKind: depositKindTyped,
+                  promoterPartyId: params.promoterPartyId,
+                  promoterProjectId: params.promoterProjectId,
+                });
           const beneficiaryId =
             params.beneficiaryPartyId ??
+            promoterAttrs.promoterPartyId ??
             this.resolveDefaultBeneficiaryPartyId(params.dossierId, depositKindTyped, params.partyId);
           const dbExemptionBasis =
             params.exemptionBasis && params.exemptionBasis !== 'NONE' ? params.exemptionBasis : null;
           const depRes = this.db.run(
             `INSERT INTO sdc_deposits (
                dossier_id, party_id, payer_party_id, beneficiary_party_id,
+               promoter_party_id, promoter_project_id,
                deposit_kind, incoming_instrument_id, amount_centimes, status, release_condition_met,
                contract_signed_at, tax_request_filed_at, tax_request_receipt_ref,
                exemption_basis, exemption_doc_ref, exemption_doc_date,
                company_rc_ref, company_rc_date, subscribed_at, operator_name
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_clearance', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_clearance', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               params.dossierId ?? null,
               params.partyId,
               params.partyId,
               beneficiaryId,
+              promoterAttrs.promoterPartyId,
+              promoterAttrs.promoterProjectId,
               depositKindTyped,
               instrumentId,
               params.amountCentimes,
@@ -1353,7 +1492,7 @@ export class NotaryService {
           [params.instrumentId, String(inst!.status), params.toStatus, params.reason ?? null, params.operatorName]
         );
 
-        // If an outgoing SDC settlement instrument is cancelled or rejected, reopen disbursed deposit so a replacement can be issued
+        // If an outgoing SDC settlement instrument is cancelled or rejected, reopen disbursed deposit(s) so a replacement can be issued
         if (
           accountCode === 'SDC' &&
           direction === 'out' &&
@@ -1369,6 +1508,30 @@ export class NotaryService {
               depositId,
             ]);
           }
+        } else if (
+          accountCode === 'SDC' &&
+          direction === 'out' &&
+          inst!.sdc_role === 'PROMOTER_PAYOUT' &&
+          inst!.promoter_batch_id &&
+          (params.toStatus === 'cancelled' || params.toStatus === 'rejected')
+        ) {
+          const batchId = Number(inst!.promoter_batch_id);
+          const batchDeposits = this.db.all<{ deposit_id: number }>(
+            `SELECT deposit_id FROM promoter_payout_batch_items WHERE batch_id = ?`,
+            [batchId]
+          );
+          for (const bd of batchDeposits) {
+            const dep = this.db.get<{ status: string }>(`SELECT status FROM sdc_deposits WHERE id = ?`, [bd.deposit_id]);
+            if (dep?.status === 'disbursed') {
+              this.db.run(`UPDATE sdc_deposits SET status = 'suspended' WHERE id = ?`, [bd.deposit_id]);
+            }
+          }
+          this.db.run(
+            `UPDATE promoter_payout_batches
+             SET status = 'cancelled', cancelled_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ? AND status = 'issued'`,
+            [batchId]
+          );
         }
       }
     );
@@ -1640,6 +1803,28 @@ export class NotaryService {
           const dep = this.db.get<{ status: string }>(`SELECT status FROM sdc_deposits WHERE id = ?`, [depositId]);
           if (dep?.status === 'disbursed' && this.areSettlementChequesConfirmed(depositId)) {
             this.db.run(`UPDATE sdc_deposits SET status = 'settled' WHERE id = ?`, [depositId]);
+          }
+        } else if (
+          accountCode === 'SDC' &&
+          direction === 'out' &&
+          instRow!.sdc_role === 'PROMOTER_PAYOUT' &&
+          instRow!.promoter_batch_id
+        ) {
+          const batchId = Number(instRow!.promoter_batch_id);
+          this.db.run(
+            `UPDATE promoter_payout_batches
+             SET status = 'paid', paid_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ? AND status = 'issued'`,
+            [batchId]
+          );
+          const batchDeposits = this.db.all<{ deposit_id: number }>(
+            `SELECT deposit_id FROM promoter_payout_batch_items WHERE batch_id = ?`,
+            [batchId]
+          );
+          for (const bd of batchDeposits) {
+            this.db.run(`UPDATE sdc_deposits SET status = 'settled' WHERE id = ? AND status = 'disbursed'`, [
+              bd.deposit_id,
+            ]);
           }
         }
 
@@ -2378,6 +2563,8 @@ export class NotaryService {
     dossierId: number | null;
     partyId: number;
     beneficiaryPartyId?: number | null;
+    promoterPartyId?: number | null;
+    promoterProjectId?: number | null;
     depositKind: SdcDepositKind;
     contractSignedAt?: string | null;
     operatorName: string;
@@ -2387,6 +2574,12 @@ export class NotaryService {
       ? this.db.get<Record<string, unknown>>(`SELECT * FROM treasury_statement_lines WHERE id = ?`, [Number(item.statement_line_id)])
       : undefined;
     const party = this.db.get<{ full_name: string }>(`SELECT full_name FROM parties WHERE id = ?`, [params.partyId]);
+    const dossierRow = params.dossierId
+      ? this.db.get<{ dossier_type: DossierType; signed_at: string | null }>(
+          `SELECT dossier_type, signed_at FROM dossiers WHERE id = ?`,
+          [params.dossierId]
+        )
+      : undefined;
 
     return runGuardedMutation(
       this.db,
@@ -2396,6 +2589,23 @@ export class NotaryService {
         if (!item || !line) throw new DomainComplianceError('ERR_UNALLOCATED_NOT_FOUND', 'SDC', null, {}, 'البند غير المخصص غير موجود.');
         if (item.status !== 'open') throw new DomainComplianceError('ERR_UNALLOCATED_ALREADY_ATTRIBUTED', 'SDC', null, {}, 'البند مخصص مسبقاً.');
         if (!party) throw new DomainComplianceError('ERR_PARTY_NOT_FOUND', 'SDC', null, {}, 'الطرف غير موجود.');
+        if (params.promoterPartyId != null || params.promoterProjectId != null) {
+          if (dossierRow?.dossier_type === 'vente_ancien' || params.depositKind === 'price_fifth') {
+            throw new DomainComplianceError(
+              'ERR_PROMOTER_FORBIDDEN_ON_VENTE_ANCIEN',
+              'SDC',
+              params.dossierId,
+              {},
+              'ممنوع ربط وديعة البيع العادي بالمرقي العقاري.'
+            );
+          }
+          this.resolvePromoterAttribution({
+            dossierId: params.dossierId,
+            depositKind: params.depositKind,
+            promoterPartyId: params.promoterPartyId,
+            promoterProjectId: params.promoterProjectId,
+          });
+        }
       },
       () => {
         const lineId = Number(item!.statement_line_id);
@@ -2467,12 +2677,19 @@ export class NotaryService {
           [instrumentId, `نسبة تحويل مباشر من كشف SDC (${bankRef})`, params.operatorName]
         );
 
+        const promoterAttrs =
+          dossierRow?.dossier_type === 'vente_ancien' || params.depositKind === 'price_fifth'
+            ? { promoterPartyId: null, promoterProjectId: null }
+            : this.resolvePromoterAttribution({
+                dossierId: params.dossierId,
+                depositKind: params.depositKind,
+                promoterPartyId: params.promoterPartyId,
+                promoterProjectId: params.promoterProjectId,
+              });
         const beneficiaryId =
           params.beneficiaryPartyId ??
+          promoterAttrs.promoterPartyId ??
           this.resolveDefaultBeneficiaryPartyId(params.dossierId, params.depositKind, params.partyId);
-        const dossierRow = params.dossierId
-          ? this.db.get<{ signed_at: string | null }>(`SELECT signed_at FROM dossiers WHERE id = ?`, [params.dossierId])
-          : undefined;
         const unmet = params.dossierId
           ? this.db.get<{ cnt: number }>(
               `SELECT COUNT(*) AS cnt FROM dossier_release_conditions WHERE dossier_id = ? AND is_met = 0`,
@@ -2482,15 +2699,18 @@ export class NotaryService {
 
         const depRes = this.db.run(
           `INSERT INTO sdc_deposits (
-             dossier_id, party_id, payer_party_id, beneficiary_party_id, deposit_kind,
+             dossier_id, party_id, payer_party_id, beneficiary_party_id,
+             promoter_party_id, promoter_project_id, deposit_kind,
              incoming_instrument_id, matched_statement_line_id, amount_centimes, status,
              release_condition_met, contract_signed_at, operator_name
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'suspended', ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'suspended', ?, ?, ?)`,
           [
             params.dossierId,
             params.partyId,
             params.partyId,
             beneficiaryId,
+            promoterAttrs.promoterPartyId,
+            promoterAttrs.promoterProjectId,
             params.depositKind,
             instrumentId,
             lineId,
@@ -2625,6 +2845,19 @@ export class NotaryService {
       }
     }
 
+    const fgcmpiAlerts = this.getPromoterProjects(undefined, todayIso)
+      .filter((p) => p.fgcmpiAlert.status === 'expired' || p.fgcmpiAlert.status === 'expiring_soon')
+      .map((p) => ({
+        projectId: p.id,
+        promoterPartyId: p.promoterPartyId,
+        promoterName: p.promoterName,
+        projectName: p.projectName,
+        projectRef: p.projectRef,
+        fgcmpiCertRef: p.fgcmpiCertRef,
+        fgcmpiExpiresAt: p.fgcmpiExpiresAt,
+        alert: p.fgcmpiAlert,
+      }));
+
     const configTodoWarnings: string[] = [];
     if (tariff.tvaIsConfigTodo) configTodoWarnings.push('نسبة الرسم على القيمة المضافة (TVA 19%) تنتظر التأكيد من الجريدة الرسمية.');
     if (tariff.cashCeilingIsConfigTodo) configTodoWarnings.push('سقف الدفع النقدي (100,000 دج) استئناسي بتحذير ولا يجمّد الوصولات.');
@@ -2645,6 +2878,7 @@ export class NotaryService {
       stubGaps,
       unallocatedSdcItems,
       dossierAlerts,
+      fgcmpiAlerts,
       configTodoWarnings,
       recentBlockedAttemptsCount: blockedCount,
     };
@@ -2692,6 +2926,7 @@ export class NotaryService {
     dossierId: number | null;
     partyId: number | null;
     sdcDepositId: number | null;
+    promoterBatchId: number | null;
     taxClearanceDocId: number | null;
     bookId: number | null;
     chequeNumberInt: number | null;
@@ -2742,6 +2977,7 @@ export class NotaryService {
         dossierId: r.dossier_id ? Number(r.dossier_id) : null,
         partyId: r.party_id ? Number(r.party_id) : null,
         sdcDepositId: r.sdc_deposit_id ? Number(r.sdc_deposit_id) : null,
+        promoterBatchId: r.promoter_batch_id ? Number(r.promoter_batch_id) : null,
         taxClearanceDocId: r.tax_clearance_doc_id ? Number(r.tax_clearance_doc_id) : null,
         bookId: r.book_id ? Number(r.book_id) : null,
         chequeNumberInt: r.cheque_number_int ? Number(r.cheque_number_int) : null,
@@ -2812,6 +3048,11 @@ export class NotaryService {
     payerPartyName: string;
     beneficiaryPartyId: number;
     beneficiaryPartyName: string;
+    promoterPartyId: number | null;
+    promoterPartyName: string | null;
+    promoterProjectId: number | null;
+    projectName: string | null;
+    projectRef: string | null;
     depositKind: SdcDepositKind;
     incomingInstrumentId: number;
     incomingStatus: InstrumentStatus;
@@ -2855,11 +3096,16 @@ export class NotaryService {
       `SELECT d.*,
               p_payer.full_name AS payer_party_name,
               p_ben.full_name AS beneficiary_party_name,
+              p_prom.full_name AS promoter_party_name,
+              pp.project_name,
+              pp.project_ref,
               dos.dossier_number,
               i.status AS incoming_status
        FROM sdc_deposits d
        JOIN parties p_payer ON p_payer.id = COALESCE(d.payer_party_id, d.party_id)
        JOIN parties p_ben ON p_ben.id = COALESCE(d.beneficiary_party_id, d.party_id)
+       LEFT JOIN parties p_prom ON p_prom.id = d.promoter_party_id
+       LEFT JOIN promoter_projects pp ON pp.id = d.promoter_project_id
        LEFT JOIN dossiers dos ON dos.id = d.dossier_id
        JOIN instruments i ON i.id = d.incoming_instrument_id
        ORDER BY d.id DESC`
@@ -2886,12 +3132,17 @@ export class NotaryService {
         payerPartyName: String(r.payer_party_name),
         beneficiaryPartyId: Number(r.beneficiary_party_id ?? r.party_id),
         beneficiaryPartyName: String(r.beneficiary_party_name),
+        promoterPartyId: r.promoter_party_id ? Number(r.promoter_party_id) : null,
+        promoterPartyName: r.promoter_party_name ? String(r.promoter_party_name) : null,
+        promoterProjectId: r.promoter_project_id ? Number(r.promoter_project_id) : null,
+        projectName: r.project_name ? String(r.project_name) : null,
+        projectRef: r.project_ref ? String(r.project_ref) : null,
         depositKind: r.deposit_kind as SdcDepositKind,
         incomingInstrumentId: Number(r.incoming_instrument_id),
         incomingStatus,
         amountLayer: getInstrumentAmountLayerInfo('in', incomingStatus),
         amountCentimes: Number(r.amount_centimes),
-        status: r.status as 'pending_clearance' | 'suspended' | 'tax_verified' | 'disbursed' | 'settled',
+        status: depositStatus,
         releaseConditionMet: Number(r.release_condition_met) === 1,
         contractSignedAt: r.contract_signed_at ? String(r.contract_signed_at) : null,
         taxRequestFiledAt: r.tax_request_filed_at ? String(r.tax_request_filed_at) : null,
@@ -3118,5 +3369,1046 @@ export class NotaryService {
         verifiedBy: String(r.verified_by),
         verifiedAt: String(r.verified_at),
       }));
+  }
+
+  // =========================================================================
+  // قسم المرقين العقاريين داخل SDC (Promoters Consolidated Cheque & Review)
+  // =========================================================================
+
+  public updatePromoterRegNumber(params: {
+    partyId: number;
+    promoterRegNumber: string;
+    operatorName: string;
+  }): void {
+    const party = this.db.get<{ party_type: string }>(`SELECT party_type FROM parties WHERE id = ?`, [params.partyId]);
+    runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: null, action: 'UPDATE_PROMOTER_REG_NUMBER' },
+      () => {
+        if (!party || party.party_type !== 'legal') {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_MUST_BE_LEGAL_ENTITY',
+            'SDC',
+            null,
+            { partyId: params.partyId },
+            'المرقي العقاري يجب أن يكون شخصاً معنوياً مسجلاً.'
+          );
+        }
+        if (!params.promoterRegNumber.trim()) {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_MIXED_OR_MISSING_PROMOTER',
+            'SDC',
+            null,
+            { partyId: params.partyId },
+            'رقم اعتماد المرقي العقاري إلزامي.'
+          );
+        }
+      },
+      () => {
+        this.db.run(`UPDATE parties SET promoter_reg_number = ? WHERE id = ?`, [
+          params.promoterRegNumber.trim(),
+          params.partyId,
+        ]);
+      }
+    );
+  }
+
+  public createPromoterProject(params: {
+    promoterPartyId: number;
+    projectName: string;
+    projectRef: string;
+    fgcmpiCertRef?: string | null;
+    fgcmpiExpiresAt?: string | null;
+    operatorName: string;
+  }): number {
+    const party = this.db.get<{ party_type: string }>(`SELECT party_type FROM parties WHERE id = ?`, [params.promoterPartyId]);
+    return runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: null, action: 'CREATE_PROMOTER_PROJECT' },
+      () => {
+        if (!party || party.party_type !== 'legal') {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_MUST_BE_LEGAL_ENTITY',
+            'SDC',
+            null,
+            { promoterPartyId: params.promoterPartyId },
+            'مشروع الترقية يجب أن يُربط بشركة مرقي عقاري مسجلة.'
+          );
+        }
+        if (!params.projectName.trim() || !params.projectRef.trim()) {
+          throw new DomainComplianceError(
+            'ERR_SDC_PROMOTER_PAYOUT_INVALID',
+            'SDC',
+            null,
+            {},
+            'اسم مشروع الترقية ومرجعه إلزاميان.'
+          );
+        }
+        if (params.fgcmpiExpiresAt?.trim() && !isCalendarDate(params.fgcmpiExpiresAt.trim())) {
+          throw new DomainComplianceError('ERR_INVALID_DATE', 'SDC', null, {}, 'تاريخ انتهاء شهادة FGCMPI غير صالح.');
+        }
+      },
+      () => {
+        const res = this.db.run(
+          `INSERT INTO promoter_projects (
+             promoter_party_id, project_name, project_ref, fgcmpi_cert_ref, fgcmpi_expires_at, operator_name
+           ) VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            params.promoterPartyId,
+            params.projectName.trim(),
+            params.projectRef.trim(),
+            params.fgcmpiCertRef?.trim() || null,
+            params.fgcmpiExpiresAt?.trim() || null,
+            params.operatorName,
+          ]
+        );
+        return res.lastInsertRowid;
+      }
+    );
+  }
+
+  public updatePromoterProjectFgcmpi(params: {
+    projectId: number;
+    fgcmpiCertRef: string | null;
+    fgcmpiExpiresAt: string | null;
+    operatorName: string;
+  }): void {
+    const project = this.db.get<{ id: number }>(`SELECT id FROM promoter_projects WHERE id = ?`, [params.projectId]);
+    runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: null, action: 'UPDATE_PROMOTER_FGCMPI' },
+      () => {
+        if (!project) {
+          throw new DomainComplianceError('ERR_SDC_PROMOTER_PAYOUT_INVALID', 'SDC', null, {}, 'المشروع غير موجود.');
+        }
+        if (params.fgcmpiExpiresAt?.trim() && !isCalendarDate(params.fgcmpiExpiresAt.trim())) {
+          throw new DomainComplianceError('ERR_INVALID_DATE', 'SDC', null, {}, 'تاريخ انتهاء شهادة FGCMPI غير صالح.');
+        }
+      },
+      () => {
+        this.db.run(
+          `UPDATE promoter_projects SET fgcmpi_cert_ref = ?, fgcmpi_expires_at = ? WHERE id = ?`,
+          [params.fgcmpiCertRef?.trim() || null, params.fgcmpiExpiresAt?.trim() || null, params.projectId]
+        );
+      }
+    );
+  }
+
+  public getPromoterProjects(
+    promoterPartyId?: number,
+    todayIso = new Date().toISOString().slice(0, 10)
+  ): Array<{
+    id: number;
+    promoterPartyId: number;
+    promoterName: string;
+    projectName: string;
+    projectRef: string;
+    fgcmpiCertRef: string | null;
+    fgcmpiExpiresAt: string | null;
+    fgcmpiAlert: FgcmpiAlertInfo;
+    operatorName: string;
+    createdAt: string;
+  }> {
+    const tariff = this.getTariffVersion();
+    const sql = promoterPartyId
+      ? `SELECT pp.*, p.full_name AS promoter_name
+         FROM promoter_projects pp
+         JOIN parties p ON p.id = pp.promoter_party_id
+         WHERE pp.promoter_party_id = ?
+         ORDER BY pp.id DESC`
+      : `SELECT pp.*, p.full_name AS promoter_name
+         FROM promoter_projects pp
+         JOIN parties p ON p.id = pp.promoter_party_id
+         ORDER BY pp.id DESC`;
+    const rows = promoterPartyId
+      ? this.db.all<Record<string, unknown>>(sql, [promoterPartyId])
+      : this.db.all<Record<string, unknown>>(sql);
+    return rows.map((r) => {
+      const fgcmpiCertRef = r.fgcmpi_cert_ref ? String(r.fgcmpi_cert_ref) : null;
+      const fgcmpiExpiresAt = r.fgcmpi_expires_at ? String(r.fgcmpi_expires_at) : null;
+      return {
+        id: Number(r.id),
+        promoterPartyId: Number(r.promoter_party_id),
+        promoterName: String(r.promoter_name),
+        projectName: String(r.project_name),
+        projectRef: String(r.project_ref),
+        fgcmpiCertRef,
+        fgcmpiExpiresAt,
+        fgcmpiAlert: evaluateFgcmpiAlert({
+          fgcmpiCertRef,
+          fgcmpiExpiresAt,
+          todayIso,
+          alertDays: tariff.fgcmpiExpiryAlertDays,
+        }),
+        operatorName: String(r.operator_name),
+        createdAt: String(r.created_at),
+      };
+    });
+  }
+
+  private queryRawPromoterCandidates(filters?: {
+    promoterPartyId?: number;
+    projectId?: number;
+    periodMonth?: string;
+    depositIds?: number[];
+  }): Array<
+    PromoterBatchCandidateDeposit & {
+      slipNumber: string | null;
+      slipDate: string | null;
+      incomingPeriodMonth: string | null;
+      incomingInstrumentNumber: string;
+      incomingInstrumentKind: InstrumentKind;
+      activeBatchRef: string | null;
+      promoterName: string | null;
+    }
+  > {
+    const rows = this.db.all<Record<string, unknown>>(
+      `SELECT d.id AS deposit_id,
+              d.dossier_id,
+              COALESCE(dos.dossier_number, '—') AS dossier_number,
+              COALESCE(dos.dossier_type, 'vefa') AS dossier_type,
+              d.deposit_kind,
+              d.status AS deposit_status,
+              d.amount_centimes,
+              d.promoter_party_id,
+              p_prom.party_type AS promoter_party_type,
+              p_prom.full_name AS promoter_name,
+              d.promoter_project_id,
+              pp.project_name,
+              pp.project_ref,
+              p_payer.full_name AS payer_name,
+              inc.drawer_bank,
+              inc.instrument_number AS incoming_instrument_number,
+              inc.kind AS incoming_instrument_kind,
+              inc.status AS incoming_instrument_status,
+              inc.posted_entry_id AS incoming_posted_entry_id,
+              inc.deposit_slip_id,
+              ds.slip_number,
+              ds.deposited_at AS slip_date,
+              tsl.bank_reference AS incoming_statement_ref,
+              tsl.line_date AS incoming_statement_date,
+              ts.period_month AS incoming_period_month,
+              (
+                SELECT pb.id
+                FROM promoter_payout_batch_items pbi
+                JOIN promoter_payout_batches pb ON pb.id = pbi.batch_id
+                WHERE pbi.deposit_id = d.id AND pb.status IN ('draft', 'issued', 'paid')
+                ORDER BY pb.id DESC LIMIT 1
+              ) AS active_batch_id,
+              (
+                SELECT pb.batch_ref
+                FROM promoter_payout_batch_items pbi
+                JOIN promoter_payout_batches pb ON pb.id = pbi.batch_id
+                WHERE pbi.deposit_id = d.id AND pb.status IN ('draft', 'issued', 'paid')
+                ORDER BY pb.id DESC LIMIT 1
+              ) AS active_batch_ref,
+              (
+                SELECT pb.status
+                FROM promoter_payout_batch_items pbi
+                JOIN promoter_payout_batches pb ON pb.id = pbi.batch_id
+                WHERE pbi.deposit_id = d.id AND pb.status IN ('draft', 'issued', 'paid')
+                ORDER BY pb.id DESC LIMIT 1
+              ) AS active_batch_status
+       FROM sdc_deposits d
+       JOIN parties p_payer ON p_payer.id = COALESCE(d.payer_party_id, d.party_id)
+       LEFT JOIN parties p_prom ON p_prom.id = d.promoter_party_id
+       LEFT JOIN promoter_projects pp ON pp.id = d.promoter_project_id
+       LEFT JOIN dossiers dos ON dos.id = d.dossier_id
+       JOIN instruments inc ON inc.id = d.incoming_instrument_id
+       LEFT JOIN deposit_slips ds ON ds.id = inc.deposit_slip_id
+       LEFT JOIN treasury_statement_lines tsl ON tsl.id = d.matched_statement_line_id
+       LEFT JOIN treasury_statements ts ON ts.id = tsl.statement_id
+       ORDER BY d.id DESC`
+    );
+
+    const idFilter = filters?.depositIds ? new Set(filters.depositIds) : null;
+    return rows
+      .filter((r) => {
+        if (idFilter && !idFilter.has(Number(r.deposit_id))) return false;
+        if (filters?.promoterPartyId && Number(r.promoter_party_id) !== filters.promoterPartyId) return false;
+        if (filters?.projectId && Number(r.promoter_project_id) !== filters.projectId) return false;
+        if (filters?.periodMonth && String(r.incoming_period_month ?? '') !== filters.periodMonth) return false;
+        return !idFilter ? r.promoter_party_id != null : true;
+      })
+      .map((r) => ({
+        depositId: Number(r.deposit_id),
+        dossierId: r.dossier_id ? Number(r.dossier_id) : 0,
+        dossierNumber: String(r.dossier_number),
+        dossierType: String(r.dossier_type),
+        depositKind: String(r.deposit_kind),
+        depositStatus: r.deposit_status as PromoterBatchCandidateDeposit['depositStatus'],
+        amountCentimes: Number(r.amount_centimes),
+        promoterPartyId: r.promoter_party_id ? Number(r.promoter_party_id) : null,
+        promoterPartyType: r.promoter_party_type ? (r.promoter_party_type as 'natural' | 'legal') : null,
+        promoterName: r.promoter_name ? String(r.promoter_name) : null,
+        promoterProjectId: r.promoter_project_id ? Number(r.promoter_project_id) : null,
+        projectName: r.project_name ? String(r.project_name) : null,
+        projectRef: r.project_ref ? String(r.project_ref) : null,
+        payerName: String(r.payer_name),
+        drawerBank: r.drawer_bank ? String(r.drawer_bank) : null,
+        incomingInstrumentStatus: r.incoming_instrument_status as PromoterBatchCandidateDeposit['incomingInstrumentStatus'],
+        incomingPostedEntryId: r.incoming_posted_entry_id ? Number(r.incoming_posted_entry_id) : null,
+        incomingStatementRef: r.incoming_statement_ref ? String(r.incoming_statement_ref) : null,
+        incomingStatementDate: r.incoming_statement_date ? String(r.incoming_statement_date) : null,
+        incomingPeriodMonth: r.incoming_period_month ? String(r.incoming_period_month) : null,
+        incomingInstrumentNumber: String(r.incoming_instrument_number),
+        incomingInstrumentKind: r.incoming_instrument_kind as InstrumentKind,
+        hasDepositSlip: r.deposit_slip_id !== null && r.deposit_slip_id !== undefined,
+        slipNumber: r.slip_number ? String(r.slip_number) : null,
+        slipDate: r.slip_date ? String(r.slip_date) : null,
+        activeBatchId: r.active_batch_id ? Number(r.active_batch_id) : null,
+        activeBatchRef: r.active_batch_ref ? String(r.active_batch_ref) : null,
+        activeBatchStatus: r.active_batch_status
+          ? (r.active_batch_status as PromoterBatchCandidateDeposit['activeBatchStatus'])
+          : null,
+      }));
+  }
+
+  public getPromoterLedgerRows(filters?: {
+    promoterPartyId?: number;
+    projectId?: number;
+    periodMonth?: string;
+  }): Array<{
+    depositId: number;
+    dossierId: number | null;
+    dossierNumber: string;
+    dossierType: string;
+    depositKind: SdcDepositKind;
+    depositStatus: string;
+    amountCentimes: Centimes;
+    layer: PromoterDepositLayer;
+    promoterPartyId: number;
+    promoterName: string;
+    promoterProjectId: number | null;
+    projectName: string | null;
+    projectRef: string | null;
+    payerName: string;
+    drawerBank: string | null;
+    incomingInstrumentNumber: string;
+    incomingInstrumentKind: InstrumentKind;
+    slipNumber: string | null;
+    slipDate: string | null;
+    incomingStatementRef: string | null;
+    incomingStatementDate: string | null;
+    incomingPeriodMonth: string | null;
+    activeBatchId: number | null;
+    activeBatchRef: string | null;
+    activeBatchStatus: string | null;
+  }> {
+    return this.queryRawPromoterCandidates(filters).map((row) => ({
+      depositId: row.depositId,
+      dossierId: row.dossierId || null,
+      dossierNumber: row.dossierNumber,
+      dossierType: row.dossierType,
+      depositKind: row.depositKind as SdcDepositKind,
+      depositStatus: row.depositStatus,
+      amountCentimes: row.amountCentimes,
+      layer: classifyPromoterDepositLayer({
+        depositStatus: row.depositStatus,
+        incomingInstrumentStatus: row.incomingInstrumentStatus,
+        hasDepositSlip: row.hasDepositSlip,
+        activeBatchStatus: row.activeBatchStatus,
+      }),
+      promoterPartyId: row.promoterPartyId!,
+      promoterName: row.promoterName ?? '—',
+      promoterProjectId: row.promoterProjectId,
+      projectName: row.projectName,
+      projectRef: row.projectRef,
+      payerName: row.payerName,
+      drawerBank: row.drawerBank,
+      incomingInstrumentNumber: row.incomingInstrumentNumber,
+      incomingInstrumentKind: row.incomingInstrumentKind,
+      slipNumber: row.slipNumber,
+      slipDate: row.slipDate,
+      incomingStatementRef: row.incomingStatementRef,
+      incomingStatementDate: row.incomingStatementDate,
+      incomingPeriodMonth: row.incomingPeriodMonth,
+      activeBatchId: row.activeBatchId,
+      activeBatchRef: row.activeBatchRef,
+      activeBatchStatus: row.activeBatchStatus,
+    }));
+  }
+
+  public getPromoterSummaries(todayIso = new Date().toISOString().slice(0, 10)): Array<{
+    partyId: number;
+    fullName: string;
+    rcNumber: string | null;
+    nif: string | null;
+    promoterRegNumber: string | null;
+    projectsCount: number;
+    expiredFgcmpiCount: number;
+    expiringSoonFgcmpiCount: number;
+    inOfficeCentimes: Centimes;
+    inTransitCentimes: Centimes;
+    clearedGreenCentimes: Centimes;
+    reservedBlueCentimes: Centimes;
+    paidCentimes: Centimes;
+    inOfficeCount: number;
+    inTransitCount: number;
+    clearedGreenCount: number;
+    reservedBlueCount: number;
+    paidCount: number;
+  }> {
+    const promoters = this.db.all<Record<string, unknown>>(
+      `SELECT DISTINCT p.*
+       FROM parties p
+       WHERE p.party_type = 'legal'
+         AND (
+           (p.promoter_reg_number IS NOT NULL AND length(trim(p.promoter_reg_number)) > 0)
+           OR EXISTS (SELECT 1 FROM promoter_projects pp WHERE pp.promoter_party_id = p.id)
+           OR EXISTS (SELECT 1 FROM dossier_parties dp WHERE dp.party_id = p.id AND dp.role = 'promoter')
+           OR EXISTS (SELECT 1 FROM sdc_deposits d WHERE d.promoter_party_id = p.id)
+         )
+       ORDER BY p.id DESC`
+    );
+    const allProjects = this.getPromoterProjects(undefined, todayIso);
+    const allRows = this.getPromoterLedgerRows();
+
+    return promoters.map((p) => {
+      const partyId = Number(p.id);
+      const projects = allProjects.filter((pr) => pr.promoterPartyId === partyId);
+      const rows = allRows.filter((r) => r.promoterPartyId === partyId);
+
+      let inOfficeCentimes = 0;
+      let inTransitCentimes = 0;
+      let clearedGreenCentimes = 0;
+      let reservedBlueCentimes = 0;
+      let paidCentimes = 0;
+      let inOfficeCount = 0;
+      let inTransitCount = 0;
+      let clearedGreenCount = 0;
+      let reservedBlueCount = 0;
+      let paidCount = 0;
+
+      for (const r of rows) {
+        if (r.layer === 'in_office') {
+          inOfficeCentimes += r.amountCentimes;
+          inOfficeCount += 1;
+        } else if (r.layer === 'in_transit') {
+          inTransitCentimes += r.amountCentimes;
+          inTransitCount += 1;
+        } else if (r.layer === 'cleared_green') {
+          clearedGreenCentimes += r.amountCentimes;
+          clearedGreenCount += 1;
+        } else if (r.layer === 'reserved_blue') {
+          reservedBlueCentimes += r.amountCentimes;
+          reservedBlueCount += 1;
+        } else {
+          paidCentimes += r.amountCentimes;
+          paidCount += 1;
+        }
+      }
+
+      return {
+        partyId,
+        fullName: String(p.full_name),
+        rcNumber: p.rc_number ? String(p.rc_number) : null,
+        nif: p.nif ? String(p.nif) : null,
+        promoterRegNumber: p.promoter_reg_number ? String(p.promoter_reg_number) : null,
+        projectsCount: projects.length,
+        expiredFgcmpiCount: projects.filter((pr) => pr.fgcmpiAlert.status === 'expired').length,
+        expiringSoonFgcmpiCount: projects.filter((pr) => pr.fgcmpiAlert.status === 'expiring_soon').length,
+        inOfficeCentimes,
+        inTransitCentimes,
+        clearedGreenCentimes,
+        reservedBlueCentimes,
+        paidCentimes,
+        inOfficeCount,
+        inTransitCount,
+        clearedGreenCount,
+        reservedBlueCount,
+        paidCount,
+      };
+    });
+  }
+
+  public getUnattributedPromoterCandidateDeposits(): Array<{
+    depositId: number;
+    dossierId: number | null;
+    dossierNumber: string | null;
+    dossierType: string | null;
+    depositKind: SdcDepositKind;
+    depositStatus: string;
+    incomingStatus: InstrumentStatus;
+    payerName: string;
+    amountCentimes: Centimes;
+    statementRef: string | null;
+  }> {
+    return this.db
+      .all<Record<string, unknown>>(
+        `SELECT d.id AS deposit_id, d.dossier_id, dos.dossier_number, dos.dossier_type,
+                d.deposit_kind, d.status AS deposit_status, inc.status AS incoming_status,
+                p.full_name AS payer_name, d.amount_centimes, tsl.bank_reference AS statement_ref
+         FROM sdc_deposits d
+         JOIN parties p ON p.id = COALESCE(d.payer_party_id, d.party_id)
+         JOIN instruments inc ON inc.id = d.incoming_instrument_id
+         LEFT JOIN dossiers dos ON dos.id = d.dossier_id
+         LEFT JOIN treasury_statement_lines tsl ON tsl.id = d.matched_statement_line_id
+         WHERE d.promoter_party_id IS NULL
+           AND d.status = 'suspended'
+           AND inc.status = 'cleared'
+           AND COALESCE(dos.dossier_type, '') != 'vente_ancien'
+           AND d.deposit_kind IN ('vefa_installment', 'contract_deposit', 'loan_deposit')
+         ORDER BY d.id DESC`
+      )
+      .map((r) => ({
+        depositId: Number(r.deposit_id),
+        dossierId: r.dossier_id ? Number(r.dossier_id) : null,
+        dossierNumber: r.dossier_number ? String(r.dossier_number) : null,
+        dossierType: r.dossier_type ? String(r.dossier_type) : null,
+        depositKind: r.deposit_kind as SdcDepositKind,
+        depositStatus: String(r.deposit_status),
+        incomingStatus: r.incoming_status as InstrumentStatus,
+        payerName: String(r.payer_name),
+        amountCentimes: Number(r.amount_centimes),
+        statementRef: r.statement_ref ? String(r.statement_ref) : null,
+      }));
+  }
+
+  public attributeClearedSdcDepositToPromoter(params: {
+    depositId: number;
+    promoterPartyId: number;
+    promoterProjectId?: number | null;
+    operatorName: string;
+  }): void {
+    const dep = this.db.get<Record<string, unknown>>(
+      `SELECT d.*, dos.dossier_type, inc.status AS inc_status
+       FROM sdc_deposits d
+       LEFT JOIN dossiers dos ON dos.id = d.dossier_id
+       JOIN instruments inc ON inc.id = d.incoming_instrument_id
+       WHERE d.id = ?`,
+      [params.depositId]
+    );
+    const activeReservation = this.db.get<{ id: number }>(
+      `SELECT pb.id
+       FROM promoter_payout_batch_items pbi
+       JOIN promoter_payout_batches pb ON pb.id = pbi.batch_id
+       WHERE pbi.deposit_id = ? AND pb.status IN ('draft', 'issued', 'paid')
+       LIMIT 1`,
+      [params.depositId]
+    );
+
+    runGuardedMutation(
+      this.db,
+      {
+        operatorName: params.operatorName,
+        accountCode: 'SDC',
+        dossierId: dep?.dossier_id ? Number(dep.dossier_id) : null,
+        action: 'ATTRIBUTE_CLEARED_DEPOSIT_TO_PROMOTER',
+      },
+      () => {
+        if (!dep) {
+          throw new DomainComplianceError('ERR_DEPOSIT_NOT_FOUND', 'SDC', null, { depositId: params.depositId }, 'الوديعة غير موجودة.');
+        }
+        if (dep.status !== 'suspended' || dep.inc_status !== 'cleared' || !dep.matched_statement_line_id) {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_REQUIRES_CLEARED_GREEN_DEPOSIT',
+            'SDC',
+            dep.dossier_id ? Number(dep.dossier_id) : null,
+            { depositId: params.depositId, status: dep.status, incStatus: dep.inc_status },
+            'لا يمكن نسبة وديعة أو قرض للمرقي إلا بعد رصده فعلياً في كشف خزينة SDC.'
+          );
+        }
+        if (activeReservation) {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_DEPOSIT_ALREADY_RESERVED',
+            'SDC',
+            dep.dossier_id ? Number(dep.dossier_id) : null,
+            { depositId: params.depositId },
+            'الوديعة محجوزة بالفعل في دفعة مرقي قائمة.'
+          );
+        }
+        if (dep.dossier_type === 'vente_ancien' || dep.deposit_kind === 'price_fifth') {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_FORBIDDEN_ON_VENTE_ANCIEN',
+            'SDC',
+            dep.dossier_id ? Number(dep.dossier_id) : null,
+            { dossierType: dep.dossier_type },
+            'ممنوع نسبة ودائع البيع العادي (خُمس الثمن) إلى مرقٍ عقاري.'
+          );
+        }
+        if (dep.deposit_kind === 'arrhes') {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_REQUIRES_CLEARED_GREEN_DEPOSIT',
+            'SDC',
+            dep.dossier_id ? Number(dep.dossier_id) : null,
+            { depositKind: dep.deposit_kind },
+            'ودائع العربون لا تدخل دفعة المرقي.'
+          );
+        }
+        if (dep.deposit_kind === 'loan_deposit' && dep.dossier_type !== 'vefa' && dep.dossier_type !== 'reservation') {
+          throw new DomainComplianceError(
+            'ERR_SDC_LOAN_DEPOSIT_LOCKED',
+            'SDC',
+            dep.dossier_id ? Number(dep.dossier_id) : null,
+            { dossierType: dep.dossier_type },
+            'قرض الترقية المرصود يُنسب للمرقي فقط على ملف بيع على التصاميم (VEFA) أو حفظ حق.'
+          );
+        }
+        this.resolvePromoterAttribution({
+          dossierId: dep.dossier_id ? Number(dep.dossier_id) : null,
+          depositKind: dep.deposit_kind === 'loan_deposit' ? 'vefa_installment' : String(dep.deposit_kind),
+          promoterPartyId: params.promoterPartyId,
+          promoterProjectId: params.promoterProjectId ?? null,
+        });
+      },
+      () => {
+        const resolved = this.resolvePromoterAttribution({
+          dossierId: dep!.dossier_id ? Number(dep!.dossier_id) : null,
+          depositKind: dep!.deposit_kind === 'loan_deposit' ? 'vefa_installment' : String(dep!.deposit_kind),
+          promoterPartyId: params.promoterPartyId,
+          promoterProjectId: params.promoterProjectId ?? null,
+        });
+        const nextKind = dep!.deposit_kind === 'loan_deposit' ? 'vefa_installment' : String(dep!.deposit_kind);
+        this.db.run(
+          `UPDATE sdc_deposits
+           SET promoter_party_id = ?,
+               promoter_project_id = ?,
+               beneficiary_party_id = ?,
+               deposit_kind = ?
+           WHERE id = ?`,
+          [resolved.promoterPartyId, resolved.promoterProjectId, resolved.promoterPartyId, nextKind, params.depositId]
+        );
+      }
+    );
+  }
+
+  public createPromoterBatchDraft(params: {
+    batchRef?: string;
+    promoterPartyId: number;
+    depositIds: number[];
+    notes?: string | null;
+    operatorName: string;
+  }): { batchId: number; batchRef: string; totalAmountCentimes: Centimes; annexRows: PromoterBatchAnnexRow[] } {
+    const promoter = this.db.get<{ party_type: string | null }>(`SELECT party_type FROM parties WHERE id = ?`, [
+      params.promoterPartyId,
+    ]);
+    let validated!: ReturnType<typeof validatePromoterBatchSelection>;
+
+    const result = runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: null, action: 'CREATE_PROMOTER_BATCH_DRAFT' },
+      () => {
+        const rawCandidates = this.queryRawPromoterCandidates({ depositIds: params.depositIds });
+        if (rawCandidates.length !== new Set(params.depositIds).size) {
+          throw new DomainComplianceError(
+            'ERR_DEPOSIT_NOT_FOUND',
+            'SDC',
+            null,
+            { depositIds: params.depositIds },
+            'إحدى الودائع المختارة غير موجودة.'
+          );
+        }
+        validated = validatePromoterBatchSelection({
+          promoterPartyId: params.promoterPartyId,
+          promoterPartyType: (promoter?.party_type as 'natural' | 'legal' | null) ?? null,
+          deposits: rawCandidates,
+        });
+      },
+      () => {
+        const batchRef = params.batchRef?.trim() || `PROM-LOT-${params.promoterPartyId}-${Date.now()}`;
+        const batchRes = this.db.run(
+          `INSERT INTO promoter_payout_batches (
+             batch_ref, promoter_party_id, total_amount_centimes, status, notes, operator_name
+           ) VALUES (?, ?, ?, 'draft', ?, ?)`,
+          [batchRef, params.promoterPartyId, validated.totalAmountCentimes, params.notes?.trim() || null, params.operatorName]
+        );
+        const batchId = batchRes.lastInsertRowid;
+
+        for (const row of validated.annexRows) {
+          this.db.run(
+            `INSERT INTO promoter_payout_batch_items (batch_id, deposit_id, dossier_id, project_id, amount_centimes)
+             VALUES (?, ?, ?, ?, ?)`,
+            [batchId, row.depositId, row.dossierId || null, row.projectId, row.amountCentimes]
+          );
+        }
+
+        return {
+          batchId,
+          batchRef,
+          totalAmountCentimes: validated.totalAmountCentimes,
+          annexRows: validated.annexRows,
+        };
+      }
+    );
+
+    return result;
+  }
+
+  public cancelPromoterBatchDraft(params: { batchId: number; operatorName: string }): void {
+    const batch = this.db.get<{ status: string }>(`SELECT status FROM promoter_payout_batches WHERE id = ?`, [params.batchId]);
+    runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: null, action: 'CANCEL_PROMOTER_BATCH_DRAFT' },
+      () => {
+        if (!batch) {
+          throw new DomainComplianceError('ERR_SDC_PROMOTER_PAYOUT_INVALID', 'SDC', null, {}, 'دفعة المرقي غير موجودة.');
+        }
+        if (batch.status !== 'draft') {
+          throw new DomainComplianceError(
+            'ERR_PROMOTER_BATCH_LOCKED',
+            'SDC',
+            null,
+            { batchId: params.batchId, status: batch.status },
+            'لا يمكن إلغاء مسودة إلا إذا كانت قيد المراجعة؛ لإلغاء شيك صادر استعمل إلغاء الصك في قائمة الصكوك.'
+          );
+        }
+      },
+      () => {
+        this.db.run(
+          `UPDATE promoter_payout_batches
+           SET status = 'cancelled', cancelled_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+           WHERE id = ?`,
+          [params.batchId]
+        );
+      }
+    );
+  }
+
+  public issuePromoterBatchPayout(params: {
+    batchId?: number | null;
+    promoterPartyId?: number;
+    depositIds?: number[];
+    batchRef?: string;
+    paymentMethod?: 'cheque' | 'transfer';
+    sdcChequeBookId?: number | null;
+    externalRef?: string | null;
+    issueDate: string;
+    notes?: string | null;
+    operatorName: string;
+  }): {
+    batchId: number;
+    instrumentId: number;
+    entryId: number;
+    totalAmountCentimes: Centimes;
+    annexRows: PromoterBatchAnnexRow[];
+  } {
+    const paymentMethod = params.paymentMethod ?? 'cheque';
+    const existingBatch = params.batchId
+      ? this.db.get<Record<string, unknown>>(`SELECT * FROM promoter_payout_batches WHERE id = ?`, [params.batchId])
+      : undefined;
+    const effectivePromoterPartyId = existingBatch
+      ? Number(existingBatch.promoter_party_id)
+      : params.promoterPartyId ?? 0;
+    const promoter = this.db.get<{ full_name: string; party_type: string }>(
+      `SELECT full_name, party_type FROM parties WHERE id = ?`,
+      [effectivePromoterPartyId]
+    );
+    const book =
+      paymentMethod === 'cheque' && params.sdcChequeBookId
+        ? this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId)
+        : undefined;
+
+    let validated!: ReturnType<typeof validatePromoterBatchSelection>;
+
+    return runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: null, action: 'ISSUE_PROMOTER_PAYOUT' },
+      () => {
+        if (!isCalendarDate(params.issueDate)) {
+          throw new DomainComplianceError('ERR_INVALID_DATE', 'SDC', null, {}, 'تاريخ إصدار أداة صرف المرقي غير صالح.');
+        }
+
+        const recon = this.computeCurrentReconciliation('SDC');
+        if (recon.isDeficit) {
+          throw new DomainComplianceError(
+            'ERR_SDC_DEFICIT_DISBURSEMENT_FROZEN',
+            'SDC',
+            null,
+            { discrepancyCentimes: recon.discrepancyCentimes },
+            'حساب SDC في حالة عجز غير مفسَّر؛ يُجمّد صرف شيك المرقي حتى مطابقة الخزينة.'
+          );
+        }
+
+        if (paymentMethod === 'transfer') {
+          if (!params.externalRef?.trim()) {
+            throw new DomainComplianceError(
+              'ERR_TRANSFER_REQUIRES_EXTERNAL_REF',
+              'SDC',
+              null,
+              {},
+              'التحويل الصادر للمرقي من SDC يتطلب رقم/مرجع أمر التحويل.'
+            );
+          }
+        } else {
+          if (!book) {
+            throw new DomainComplianceError('ERR_CHEQUE_BOOK_NOT_FOUND', 'SDC', null, {}, 'دفتر صكوك SDC غير موجود.');
+          }
+          if (book.accountCode !== 'SDC') {
+            throw new DomainComplianceError(
+              'ERR_CHEQUE_BOOK_WRONG_ACCOUNT',
+              'SDC',
+              null,
+              { bookAccount: book.accountCode },
+              'ممنوع استعمال دفتر OPN لصرف مستحق مرقٍ من ودائع SDC.'
+            );
+          }
+          validateOutgoingChequeFromBook(book, 'SDC', book.nextExpectedNumber);
+        }
+
+        let targetDepositIds: number[] = [];
+        if (params.batchId) {
+          if (!existingBatch) {
+            throw new DomainComplianceError('ERR_SDC_PROMOTER_PAYOUT_INVALID', 'SDC', null, {}, 'دفعة المرقي غير موجودة.');
+          }
+          if (existingBatch.status !== 'draft') {
+            throw new DomainComplianceError(
+              'ERR_PROMOTER_BATCH_LOCKED',
+              'SDC',
+              null,
+              { batchId: params.batchId, status: existingBatch.status },
+              'هذه الدفعة لم تعد مسودة ولا يمكن إعادة تحرير شيك لها.'
+            );
+          }
+          targetDepositIds = this.db
+            .all<{ deposit_id: number }>(`SELECT deposit_id FROM promoter_payout_batch_items WHERE batch_id = ? ORDER BY id`, [
+              params.batchId,
+            ])
+            .map((r) => r.deposit_id);
+        } else {
+          targetDepositIds = params.depositIds ?? [];
+        }
+
+        const rawCandidates = this.queryRawPromoterCandidates({ depositIds: targetDepositIds });
+        if (rawCandidates.length !== new Set(targetDepositIds).size) {
+          throw new DomainComplianceError('ERR_DEPOSIT_NOT_FOUND', 'SDC', null, {}, 'إحدى الودائع غير موجودة.');
+        }
+
+        validated = validatePromoterBatchSelection({
+          promoterPartyId: effectivePromoterPartyId,
+          promoterPartyType: (promoter?.party_type as 'natural' | 'legal' | null) ?? null,
+          deposits: rawCandidates,
+          currentBatchId: params.batchId ?? null,
+        });
+      },
+      () => {
+        let activeBatchId = params.batchId ?? null;
+        let batchRef = existingBatch ? String(existingBatch.batch_ref) : '';
+
+        if (!activeBatchId) {
+          batchRef = params.batchRef?.trim() || `PROM-LOT-${effectivePromoterPartyId}-${Date.now()}`;
+          const bRes = this.db.run(
+            `INSERT INTO promoter_payout_batches (
+               batch_ref, promoter_party_id, total_amount_centimes, status, notes, operator_name
+             ) VALUES (?, ?, ?, 'draft', ?, ?)`,
+            [batchRef, effectivePromoterPartyId, validated.totalAmountCentimes, params.notes?.trim() || null, params.operatorName]
+          );
+          activeBatchId = bRes.lastInsertRowid;
+          for (const row of validated.annexRows) {
+            this.db.run(
+              `INSERT INTO promoter_payout_batch_items (batch_id, deposit_id, dossier_id, project_id, amount_centimes)
+               VALUES (?, ?, ?, ?, ?)`,
+              [activeBatchId, row.depositId, row.dossierId || null, row.projectId, row.amountCentimes]
+            );
+          }
+        }
+
+        const officeName = this.getOfficeConfig()?.notaryName ?? 'الموثق';
+        const promoterName = promoter!.full_name;
+        let instrumentId: number;
+        let docRef: string;
+
+        if (paymentMethod === 'transfer') {
+          const trRef = params.externalRef!.trim();
+          const instRes = this.db.run(
+            `INSERT INTO instruments (
+              internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
+              sdc_deposit_id, promoter_batch_id, book_id, cheque_number_int, instrument_number, external_ref,
+              drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
+            ) VALUES (?, 'SDC', 'out', 'transfer', 'PROMOTER_PAYOUT', NULL, ?, NULL, ?, NULL, NULL, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
+            [
+              `SDC-PROM-TR-${activeBatchId}-${Date.now()}`,
+              effectivePromoterPartyId,
+              activeBatchId,
+              trRef,
+              trRef,
+              officeName,
+              promoterName,
+              validated.totalAmountCentimes,
+              params.issueDate,
+              params.operatorName,
+            ]
+          );
+          instrumentId = instRes.lastInsertRowid;
+          docRef = `VIR-SDC-PROM-${trRef}`;
+        } else {
+          const curBook = this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId)!;
+          const num = curBook.nextExpectedNumber;
+          const instRes = this.db.run(
+            `INSERT INTO instruments (
+              internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
+              sdc_deposit_id, promoter_batch_id, book_id, cheque_number_int, instrument_number,
+              drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
+            ) VALUES (?, 'SDC', 'out', 'personal_cheque', 'PROMOTER_PAYOUT', NULL, ?, NULL, ?, ?, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
+            [
+              `SDC-PROM-${activeBatchId}-${num}`,
+              effectivePromoterPartyId,
+              activeBatchId,
+              params.sdcChequeBookId,
+              num,
+              String(num),
+              officeName,
+              promoterName,
+              validated.totalAmountCentimes,
+              params.issueDate,
+              params.operatorName,
+            ]
+          );
+          instrumentId = instRes.lastInsertRowid;
+          docRef = `CHQ-SDC-${num}`;
+        }
+
+        const entryId = this.insertJournalEntryRaw({
+          accountCode: 'SDC',
+          entryDate: params.issueDate,
+          entryType: 'SDC_PROMOTER_PAYOUT',
+          debitAccount: 'SDC_CLIENT_DEPOSITS',
+          creditAccount: 'SDC_TREASURY',
+          amountCentimes: validated.totalAmountCentimes,
+          dossierId: null,
+          instrumentId,
+          documentRef: `${docRef} | ${batchRef}`,
+          description: `صرف شيك/تحويل مرقي موحّد لأمر ${promoterName} (${validated.annexRows.length} وديعة مرصودة)`,
+          operatorName: params.operatorName,
+        });
+
+        this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, instrumentId]);
+        this.db.run(
+          `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
+          [instrumentId, `دفعة مرقي موحدة ${batchRef} (${validated.annexRows.length} ودائع)`, params.operatorName]
+        );
+
+        this.db.run(
+          `UPDATE promoter_payout_batches
+           SET status = 'issued',
+               payment_method = ?,
+               instrument_id = ?,
+               external_ref = ?,
+               issue_date = ?,
+               issued_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+           WHERE id = ?`,
+          [paymentMethod, instrumentId, params.externalRef?.trim() || null, params.issueDate, activeBatchId]
+        );
+
+        for (const row of validated.annexRows) {
+          this.db.run(`UPDATE sdc_deposits SET status = 'disbursed' WHERE id = ?`, [row.depositId]);
+        }
+
+        return {
+          batchId: activeBatchId,
+          instrumentId,
+          entryId,
+          totalAmountCentimes: validated.totalAmountCentimes,
+          annexRows: validated.annexRows,
+        };
+      }
+    );
+  }
+
+  public getPromoterBatches(promoterPartyId?: number): Array<{
+    id: number;
+    batchRef: string;
+    promoterPartyId: number;
+    promoterName: string;
+    rcNumber: string | null;
+    nif: string | null;
+    promoterRegNumber: string | null;
+    totalAmountCentimes: Centimes;
+    status: 'draft' | 'issued' | 'paid' | 'cancelled';
+    paymentMethod: 'cheque' | 'transfer' | null;
+    instrumentId: number | null;
+    instrumentNumber: string | null;
+    instrumentStatus: InstrumentStatus | null;
+    externalRef: string | null;
+    issueDate: string | null;
+    clearanceDate: string | null;
+    notes: string | null;
+    operatorName: string;
+    createdAt: string;
+    issuedAt: string | null;
+    paidAt: string | null;
+    cancelledAt: string | null;
+    annexRows: PromoterBatchAnnexRow[];
+  }> {
+    const sql = promoterPartyId
+      ? `SELECT pb.*, p.full_name AS promoter_name, p.rc_number, p.nif, p.promoter_reg_number,
+                inst.instrument_number, inst.status AS instrument_status, inst.clearance_date
+         FROM promoter_payout_batches pb
+         JOIN parties p ON p.id = pb.promoter_party_id
+         LEFT JOIN instruments inst ON inst.id = pb.instrument_id
+         WHERE pb.promoter_party_id = ?
+         ORDER BY pb.id DESC`
+      : `SELECT pb.*, p.full_name AS promoter_name, p.rc_number, p.nif, p.promoter_reg_number,
+                inst.instrument_number, inst.status AS instrument_status, inst.clearance_date
+         FROM promoter_payout_batches pb
+         JOIN parties p ON p.id = pb.promoter_party_id
+         LEFT JOIN instruments inst ON inst.id = pb.instrument_id
+         ORDER BY pb.id DESC`;
+    const rows = promoterPartyId
+      ? this.db.all<Record<string, unknown>>(sql, [promoterPartyId])
+      : this.db.all<Record<string, unknown>>(sql);
+
+    return rows.map((r) => {
+      const batchId = Number(r.id);
+      const annexRows = this.db
+        .all<Record<string, unknown>>(
+          `SELECT pbi.deposit_id, pbi.dossier_id, pbi.project_id, pbi.amount_centimes,
+                  COALESCE(dos.dossier_number, '—') AS dossier_number,
+                  p_payer.full_name AS payer_name,
+                  inc.drawer_bank,
+                  pp.project_name, pp.project_ref,
+                  tsl.bank_reference AS incoming_statement_ref,
+                  tsl.line_date AS incoming_statement_date
+           FROM promoter_payout_batch_items pbi
+           JOIN sdc_deposits d ON d.id = pbi.deposit_id
+           JOIN parties p_payer ON p_payer.id = COALESCE(d.payer_party_id, d.party_id)
+           JOIN instruments inc ON inc.id = d.incoming_instrument_id
+           LEFT JOIN dossiers dos ON dos.id = pbi.dossier_id
+           LEFT JOIN promoter_projects pp ON pp.id = pbi.project_id
+           LEFT JOIN treasury_statement_lines tsl ON tsl.id = d.matched_statement_line_id
+           WHERE pbi.batch_id = ?
+           ORDER BY pbi.id ASC`,
+          [batchId]
+        )
+        .map((item) => ({
+          depositId: Number(item.deposit_id),
+          dossierId: item.dossier_id ? Number(item.dossier_id) : 0,
+          dossierNumber: String(item.dossier_number),
+          payerName: String(item.payer_name),
+          drawerBank: item.drawer_bank ? String(item.drawer_bank) : null,
+          projectId: item.project_id ? Number(item.project_id) : null,
+          projectName: item.project_name ? String(item.project_name) : null,
+          projectRef: item.project_ref ? String(item.project_ref) : null,
+          incomingStatementRef: item.incoming_statement_ref ? String(item.incoming_statement_ref) : null,
+          incomingStatementDate: item.incoming_statement_date ? String(item.incoming_statement_date) : null,
+          amountCentimes: Number(item.amount_centimes),
+        }));
+
+      return {
+        id: batchId,
+        batchRef: String(r.batch_ref),
+        promoterPartyId: Number(r.promoter_party_id),
+        promoterName: String(r.promoter_name),
+        rcNumber: r.rc_number ? String(r.rc_number) : null,
+        nif: r.nif ? String(r.nif) : null,
+        promoterRegNumber: r.promoter_reg_number ? String(r.promoter_reg_number) : null,
+        totalAmountCentimes: Number(r.total_amount_centimes),
+        status: r.status as 'draft' | 'issued' | 'paid' | 'cancelled',
+        paymentMethod: r.payment_method ? (r.payment_method as 'cheque' | 'transfer') : null,
+        instrumentId: r.instrument_id ? Number(r.instrument_id) : null,
+        instrumentNumber: r.instrument_number ? String(r.instrument_number) : null,
+        instrumentStatus: r.instrument_status ? (r.instrument_status as InstrumentStatus) : null,
+        externalRef: r.external_ref ? String(r.external_ref) : null,
+        issueDate: r.issue_date ? String(r.issue_date) : null,
+        clearanceDate: r.clearance_date ? String(r.clearance_date) : null,
+        notes: r.notes ? String(r.notes) : null,
+        operatorName: String(r.operator_name),
+        createdAt: String(r.created_at),
+        issuedAt: r.issued_at ? String(r.issued_at) : null,
+        paidAt: r.paid_at ? String(r.paid_at) : null,
+        cancelledAt: r.cancelled_at ? String(r.cancelled_at) : null,
+        annexRows,
+      };
+    });
   }
 }

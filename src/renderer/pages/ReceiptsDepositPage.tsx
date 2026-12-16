@@ -82,6 +82,15 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
     const effectiveDossierId = sdcDraft.dossierId || defaultDossierId;
     const selectedDossier = dossiers.find((d) => d.id === Number(effectiveDossierId));
     const effectivePartyId = sdcDraft.partyId || defaultPartyId;
+    const promoterSummaries = service.getPromoterSummaries();
+    const promoterProjects = service.getPromoterProjects();
+    const promoterEligible =
+      selectedDossier?.dossierType !== 'vente_ancien' &&
+      sdcDraft.sdcDepositKind !== 'price_fifth' &&
+      sdcDraft.sdcDepositKind !== 'arrhes';
+    const selectedPromoterProjects = sdcDraft.promoterPartyId
+      ? promoterProjects.filter((pr) => pr.promoterPartyId === Number(sdcDraft.promoterPartyId))
+      : [];
 
     const autoBeneficiaryPartyId = (() => {
       if (sdcDraft.beneficiaryPartyId) return sdcDraft.beneficiaryPartyId;
@@ -133,6 +142,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
           dossierId: effectiveDossierId ? Number(effectiveDossierId) : null,
           partyId: Number(effectivePartyId),
           beneficiaryPartyId: autoBeneficiaryPartyId ? Number(autoBeneficiaryPartyId) : null,
+          promoterPartyId: promoterEligible && sdcDraft.promoterPartyId ? Number(sdcDraft.promoterPartyId) : null,
+          promoterProjectId: promoterEligible && sdcDraft.promoterProjectId ? Number(sdcDraft.promoterProjectId) : null,
           sdcDepositKind: sdcDraft.sdcDepositKind,
           instrumentNumber: sdcDraft.instrumentNumber,
           externalRef: sdcDirectStatement ? sdcDraft.externalRef || sdcDraft.instrumentNumber : null,
@@ -160,6 +171,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
           taxRequestFiledAt: '',
           taxRequestReceiptRef: '',
           subscribedAt: '',
+          promoterPartyId: '',
+          promoterProjectId: '',
         });
         onRefresh();
         onSuccess(
@@ -289,6 +302,46 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
                 </select>
               </label>
             </div>
+
+            {promoterEligible && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-teal-50/50 border border-teal-200 rounded-lg">
+                <label className="space-y-1">
+                  <span className="text-slate-700 block font-medium">المرقي العقاري المستحق (اختياري — قسم المرقين)</span>
+                  <select
+                    value={sdcDraft.promoterPartyId}
+                    data-testid="sdc-promoter-select"
+                    onChange={(e) =>
+                      onUpdateSdcDraft({ promoterPartyId: e.target.value, promoterProjectId: '' })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">غير محدد / وديعة عادية</option>
+                    {promoterSummaries.map((pr) => (
+                      <option key={pr.partyId} value={pr.partyId}>
+                        {pr.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-700 block font-medium">مشروع الترقية (اختياري)</span>
+                  <select
+                    value={sdcDraft.promoterProjectId}
+                    data-testid="sdc-promoter-project-select"
+                    disabled={!sdcDraft.promoterPartyId}
+                    onChange={(e) => onUpdateSdcDraft({ promoterProjectId: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                  >
+                    <option value="">اختر المشروع عند التوفر</option>
+                    {selectedPromoterProjects.map((proj) => (
+                      <option key={proj.id} value={proj.id}>
+                        {proj.projectName} ({proj.projectRef})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="space-y-1">

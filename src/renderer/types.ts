@@ -1,4 +1,4 @@
-export type AccountTabId = 'today' | 'receipts' | 'instruments' | 'statements' | 'journal';
+export type AccountTabId = 'today' | 'receipts' | 'instruments' | 'promoters' | 'statements' | 'journal';
 
 export type SharedTabId = 'lobby' | 'dossiers' | 'tariffs' | 'setup' | 'stubs';
 
@@ -10,6 +10,7 @@ export const ACCOUNT_TAB_IDS: readonly AccountTabId[] = [
   'today',
   'receipts',
   'instruments',
+  'promoters',
   'statements',
   'journal',
 ] as const;
@@ -24,6 +25,11 @@ export const SHARED_TAB_IDS: readonly SharedTabId[] = [
 
 export function isAccountTabId(tab: NavTabId): tab is AccountTabId {
   return (ACCOUNT_TAB_IDS as readonly string[]).includes(tab);
+}
+
+export function isAccountTabAllowedForAccount(account: 'SDC' | 'OPN', tab: AccountTabId): boolean {
+  if (tab === 'promoters') return account === 'SDC';
+  return true;
 }
 
 export interface AppFeedback {

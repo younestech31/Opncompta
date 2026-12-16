@@ -118,7 +118,9 @@ export interface DossierDeadlineAlert {
     | 'DORMANT_SDC_DEPOSIT'
     | 'ART256_TAX_FILING_REMINDER'
     | 'ART256_TAX_FILING_OVERDUE'
-    | 'ART256_30D_READY';
+    | 'ART256_30D_READY'
+    | 'FGCMPI_CERT_EXPIRED'
+    | 'FGCMPI_CERT_EXPIRING_SOON';
   severity: 'warning' | 'danger';
   messageAr: string;
   daysElapsed: number;

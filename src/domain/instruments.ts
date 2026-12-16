@@ -13,7 +13,7 @@ import { DossierType } from './dossiers';
  */
 export type InstrumentDirection = 'in' | 'out';
 export type InstrumentKind = 'bank_cheque' | 'personal_cheque' | 'transfer' | 'electronic' | 'cash';
-export type SdcOutgoingRole = 'TAX_DEBT' | 'CLIENT_REFUND';
+export type SdcOutgoingRole = 'TAX_DEBT' | 'CLIENT_REFUND' | 'PROMOTER_PAYOUT';
 export type OpnOutgoingRole = 'REGISTRATION_TAX' | 'PUBLICITY_FEE' | 'OFFICE_EXPENSE' | 'OPN_PROVISION_REFUND';
 export type OpnIntakeTarget = 'OPN_TAX_PROVISIONS' | 'OPN_ART6_ADVANCES' | 'OPN_FEES_EARNED';
 

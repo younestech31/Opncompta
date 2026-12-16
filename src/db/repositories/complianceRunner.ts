@@ -31,6 +31,13 @@ const SQLITE_ERR_MESSAGES: Record<string, string> = {
   ERR_CANNOT_CLOSE_DOSSIER_UNSETTLED_SDC: 'لا يُغلق الملف وفي ذمته وديعة SDC غير مصفّاة.',
   ERR_CANNOT_CLOSE_DOSSIER_UNMET_RELEASE_CONDITIONS: 'لا يُغلق الملف قبل استيفاء جميع شروط الإفراج.',
   ERR_CONFIG_TODO_CLEAR_REQUIRES_GAZETTE_VERIFICATION: 'إلغاء علامة CONFIG_TODO يتطلب مرجع الجريدة الرسمية والمراجع والتاريخ.',
+  ERR_PROMOTER_MUST_BE_LEGAL_ENTITY: 'المرقي العقاري يجب أن يكون شخصاً معنوياً مسجلاً (شركة / مؤسسة بسجل تجاري و NIF).',
+  ERR_PROMOTER_BATCH_LOCKED: 'مسودة دفعة المرقي مقفلة أو صادرة بالفعل ولا يمكن تعديل ودائعها.',
+  ERR_PROMOTER_REQUIRES_CLEARED_GREEN_DEPOSIT: 'لا يدخل شيك المرقي إلا مال مرصود فعلاً في كشف خزينة SDC (حالة خضراء).',
+  ERR_PROMOTER_MIXED_OR_MISSING_PROMOTER: 'الدفعة المجمعة مخصصة لمرقٍ واحد فقط؛ لا تُخلط ودائع مرقين مختلفين أو ودائع بلا مرقي.',
+  ERR_PROMOTER_FORBIDDEN_ON_VENTE_ANCIEN: 'صرف المرقي محظور في بيوع العقار القديم (vente_ancien).',
+  ERR_PROMOTER_DEPOSIT_ALREADY_RESERVED: 'الوديعة محجوزة بالفعل في دفعة مرقي أخرى ولا يمكن إضافتها مرتين.',
+  ERR_SDC_PROMOTER_PAYOUT_INVALID: 'شيك أو تحويل المرقي غير مطابق لشروط الصرف المرصود أو المستفيد القانوني أو مجموع الدفعة.',
 };
 
 export function mapToComplianceError(

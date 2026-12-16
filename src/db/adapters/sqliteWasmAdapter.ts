@@ -30,8 +30,8 @@ export class SqliteWasmAdapter implements SqliteDb {
     if (saved) {
       try {
         const cols = adapter.all<{ name: string }>('PRAGMA table_info(sdc_deposits)');
-        const hasPayer = cols.some((c) => c.name === 'payer_party_id');
-        if (cols.length > 0 && !hasPayer) {
+        const hasPromoter = cols.some((c) => c.name === 'promoter_party_id');
+        if (cols.length > 0 && !hasPromoter) {
           db.close();
           db = new SQL.Database();
           adapter = new SqliteWasmAdapter(db, store, saved);

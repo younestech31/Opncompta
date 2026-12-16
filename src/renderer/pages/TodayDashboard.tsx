@@ -351,6 +351,48 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 )}
               </div>
             </section>
+
+            {data.fgcmpiAlerts.length > 0 && (
+              <section
+                data-testid="lobby-fgcmpi-alerts"
+                className="bg-white border border-amber-300 rounded-xl overflow-hidden"
+              >
+                <div className="px-4 sm:px-5 py-3.5 border-b border-amber-200 bg-amber-50/60 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                    <h3 className="text-sm font-bold text-amber-950">تنبيهات شهادات الضمان FGCMPI للمرقين (SDC)</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onEnterAccount('SDC', 'promoters')}
+                    className="text-xs font-medium text-teal-800 hover:underline shrink-0"
+                  >
+                    فتح قسم المرقين
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {data.fgcmpiAlerts.map((item) => (
+                    <div key={item.projectId} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-slate-900">
+                          {item.projectName} ({item.projectRef}) — {item.promoterName}
+                        </div>
+                        <div className={item.alert.status === 'expired' ? 'text-red-700 font-medium' : 'text-amber-800'}>
+                          {item.alert.messageAr}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onEnterAccount('SDC', 'promoters')}
+                        className="text-teal-800 font-medium hover:underline shrink-0"
+                      >
+                        مراجعة في SDC
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         </div>
       </div>
@@ -569,6 +611,50 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                           className="text-teal-800 hover:underline shrink-0"
                         >
                           معالجة
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              <section
+                data-testid="sdc-fgcmpi-alerts"
+                className="bg-white border border-amber-300 rounded-xl overflow-hidden"
+              >
+                <div className="px-4 sm:px-5 py-3.5 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 bg-amber-50/50">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                    <h3 className="text-sm font-bold text-amber-950">تنبيهات شهادات FGCMPI للمرقين (تحذيرية غير حاصرة)</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateAccountTab('promoters')}
+                    className="text-xs font-medium text-teal-800 hover:underline shrink-0"
+                  >
+                    فتح قسم المرقين
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {data.fgcmpiAlerts.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500">جميع شهادات الضمان FGCMPI سارية المفعول.</div>
+                  ) : (
+                    data.fgcmpiAlerts.map((item) => (
+                      <div key={item.projectId} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-slate-900">
+                            {item.projectName} ({item.projectRef}) — {item.promoterName}
+                          </div>
+                          <div className={item.alert.status === 'expired' ? 'text-red-700 font-medium' : 'text-amber-800'}>
+                            {item.alert.messageAr}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateAccountTab('promoters')}
+                          className="text-teal-800 font-medium hover:underline shrink-0"
+                        >
+                          تحديث الشهادة
                         </button>
                       </div>
                     ))

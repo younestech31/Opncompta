@@ -49,11 +49,11 @@ export const DISABLED_FEATURE_STUBS: readonly DisabledStubDescriptor[] = [
   {
     featureKey: 'PROMOTEUR_BATCH',
     status: 'DISABLED_CONFLICT',
-    titleAr: 'دفعات المرقي العقاري المجمعة (المرسوم 13-431)',
-    titleFr: 'Lots promoteur VEFA',
+    titleAr: 'الدفعات التلقائية وفق المرسوم 13-431 (اقتطاع 5% ومراحل التقدم)',
+    titleFr: 'Lots promoteur automatisés Décret 13-431 (retenue 5%)',
     sectionRefs: 'القسم 3.2، 4.9 مقابل 6.5، 9.4، 12.1',
     openQuestionRef: 'OPEN_QUESTIONS.md #3',
-    reasonAr: 'معطّل بانتظار البت حول مرور أقساط الترقية عبر SDC.',
+    reasonAr: 'المعطّل هو الاقتطاع الآلي ونِسب مراحل الإنجاز للمرسوم 13-431؛ أما الشيك الموحد للمرقي بعد رصد الكشف كاملاً دون اقتطاعات فمتاح داخل مساحة SDC.',
   },
   {
     featureKey: 'SELLER_CAPITAL_GAINS',
