@@ -15,7 +15,7 @@ export function assertPositiveCentimes(value: number, fieldName = 'amount'): Cen
 }
 
 export function dzdToCentimes(input: number | string): Centimes {
-  const raw = typeof input === 'number' ? input.toFixed(2) : input.trim().replace(/\s+/g, '').replace(',', '.');
+  const raw = typeof input === 'number' ? String(input) : input.trim().replace(/\s+/g, '').replace(',', '.');
   if (!/^-?\d+(\.\d{1,2})?$/.test(raw)) {
     throw new Error(`Invalid DZD amount format: "${input}"`);
   }

@@ -1,3 +1,4 @@
+import { isCalendarDate } from '../../domain/date';
 import { ChequeBookRecord, findStubGaps, validateNewChequeBook, validateOutgoingChequeFromBook } from '../../domain/chequeBook';
 import {
   assertDossierCanClose,
@@ -35,6 +36,7 @@ import { computeOpnReconciliation, computeSdcReconciliation, ReconciliationResul
 import {
   assertSdcDepositKindAllowedInV1,
   computeSdcSettlement,
+  validateTaxClearanceDoc,
   SdcDepositKind,
   SdcSettlementComputation,
   TaxClearanceDocInput,
@@ -99,7 +101,8 @@ export class NotaryService {
       wilayaTreasury: String(row.wilaya_treasury),
       assujettiTva: Number(row.assujetti_tva) === 1,
       activeTariffVersionId: row.active_tariff_version_id ? Number(row.active_tariff_version_id) : null,
-      dbCipherMode: (row.db_cipher_mode as 'sqlcipher' | 'wasm_preview') ?? 'wasm_preview',
+      // Historical stored values are not evidence of encryption; report the active adapter.
+      dbCipherMode: this.db.mode,
       lastEncryptedBackupAt: row.last_encrypted_backup_at ? String(row.last_encrypted_backup_at) : null,
     };
   }
@@ -151,6 +154,10 @@ export class NotaryService {
       this.db,
       { operatorName: params.operatorName, accountCode: null, dossierId: null, action: 'OFFICE_SETUP' },
       () => {
+        if (!params.office.notaryName.trim() || !params.office.officeAddress.trim() || !params.office.wilayaTreasury.trim() ||
+            typeof params.office.assujettiTva !== 'boolean') {
+          throw new DomainComplianceError('ERR_OFFICE_SETUP_INCOMPLETE', null, null, {}, 'بيانات المكتب إلزامية.');
+        }
         validateTreasuryAccountInput(params.sdcAccount);
         validateTreasuryAccountInput(params.opnAccount);
         assertDistinctAccountNumbers(params.sdcAccount.accountNumber, params.opnAccount.accountNumber);
@@ -159,8 +166,26 @@ export class NotaryService {
         }
         validateNewChequeBook([], { accountCode: 'SDC', ...params.sdcFirstBook });
         validateNewChequeBook([], { accountCode: 'OPN', ...params.opnFirstBook });
+        if (!isCalendarDate(params.sdcFirstBook.issuedAt) || !isCalendarDate(params.opnFirstBook.issuedAt)) {
+          throw new DomainComplianceError('ERR_INVALID_CHEQUE_BOOK_DATE', null, null, {}, 'تاريخ إصدار دفتر الصكوك غير صالح.');
+        }
+
       },
       () => {
+        for (const acc of [params.sdcAccount, params.opnAccount]) {
+          const existing = this.db.get<{ account_number: string }>('SELECT account_number FROM treasury_accounts WHERE code = ?', [acc.code]);
+          if (existing && existing.account_number !== acc.accountNumber.trim()) {
+            const activity = this.db.get<{ n: number }>(
+              `SELECT (SELECT COUNT(*) FROM journal_entries WHERE account_code = ?)
+                    + (SELECT COUNT(*) FROM instruments WHERE account_code = ?)
+                    + (SELECT COUNT(*) FROM treasury_statements WHERE account_code = ?) AS n`,
+              [acc.code, acc.code, acc.code]
+            );
+            if ((activity?.n ?? 0) > 0) {
+              throw new DomainComplianceError('ERR_ACCOUNT_NUMBER_CHANGE_WITH_ACTIVITY', acc.code, null, {}, 'لا يمكن تغيير رقم حساب مسجلت عليه حركات أو كشوف دون إجراء تصحيح معتمد.');
+            }
+          }
+        }
         const { tariffVersionId } = seedSystemBaseline(this.db);
         const existingOffice = this.db.get(`SELECT id FROM office_config WHERE id = 1`);
         if (existingOffice) {
@@ -178,20 +203,26 @@ export class NotaryService {
               params.office.wilayaTreasury,
               params.office.assujettiTva ? 1 : 0,
               tariffVersionId,
-              this.db.mode,
+              // The legacy CHECK only supports these two values. Native plaintext
+              // is restricted to memory; use the non-encrypted legacy marker.
+              this.db.mode === 'sqlite_unencrypted' ? 'wasm_preview' : this.db.mode,
             ]
           );
         }
 
         for (const acc of [params.sdcAccount, params.opnAccount]) {
           this.db.run(
-            `INSERT OR REPLACE INTO treasury_accounts (code, account_number, certificate_title, certificate_ref, opened_at, authorized_signatory, certificate_scan_path)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO treasury_accounts (code, account_number, certificate_title, certificate_ref, opened_at, authorized_signatory, certificate_scan_path)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(code) DO UPDATE SET account_number = excluded.account_number,
+               certificate_title = excluded.certificate_title, certificate_ref = excluded.certificate_ref,
+               opened_at = excluded.opened_at, authorized_signatory = excluded.authorized_signatory,
+               certificate_scan_path = COALESCE(excluded.certificate_scan_path, treasury_accounts.certificate_scan_path)`,
             [
               acc.code,
-              acc.accountNumber,
-              acc.certificateTitle,
-              acc.certificateRef,
+              acc.accountNumber.trim(),
+              acc.certificateTitle.trim(),
+              acc.certificateRef.trim(),
               acc.openedAt,
               acc.authorizedSignatory,
               acc.certificateScanPath ?? null,
@@ -233,6 +264,9 @@ export class NotaryService {
       { operatorName: params.operatorName, accountCode: params.accountCode, dossierId: null, action: 'REGISTER_CHEQUE_BOOK' },
       () => {
         const existing = this.getChequeBooks();
+        if (!isCalendarDate(params.issuedAt)) {
+          throw new DomainComplianceError('ERR_INVALID_CHEQUE_BOOK_DATE', params.accountCode, null, {}, 'تاريخ إصدار دفتر الصكوك غير صالح.');
+        }
         const check = validateNewChequeBook(existing, params);
         warning = check.crossAccountOverlapWarning;
       },
@@ -716,6 +750,36 @@ export class NotaryService {
     );
   }
 
+  /** The legacy deposit status is set on issuance; it is not proof of payment. */
+  private areSettlementChequesConfirmed(depositId: number): boolean {
+    const settlement = this.db.get<{ tax_cheque_id: number | null; refund_cheque_id: number | null;
+      tax_debt_paid_centimes: number; client_refund_centimes: number }>(
+      `SELECT tax_cheque_id, refund_cheque_id, tax_debt_paid_centimes, client_refund_centimes
+       FROM sdc_settlements WHERE deposit_id = ?`, [depositId]
+    );
+    if (!settlement) return false;
+    const checks = [
+      { id: settlement.tax_cheque_id, amount: settlement.tax_debt_paid_centimes, role: 'TAX_DEBT' },
+      { id: settlement.refund_cheque_id, amount: settlement.client_refund_centimes, role: 'CLIENT_REFUND' },
+    ];
+    if (checks.some((c) => !Number.isSafeInteger(c.amount) || c.amount < 0 ||
+      (c.amount === 0 ? c.id !== null : c.id === null))) return false;
+    const active = checks.filter((c) => c.amount > 0);
+    if (active.length === 0 || new Set(active.map((c) => c.id)).size !== active.length) return false;
+    return active.every((c) => Boolean(this.db.get(
+      `SELECT i.id FROM instruments i
+       JOIN journal_entries j ON j.id = i.posted_entry_id AND j.instrument_id = i.id
+         AND j.account_code = i.account_code AND j.amount_centimes = i.amount_centimes
+       WHERE i.id = ? AND i.sdc_deposit_id = ? AND i.account_code = 'SDC'
+         AND i.sdc_role = ? AND i.amount_centimes = ?
+         AND i.direction = 'out' AND i.status = 'cleared' AND i.clearance_date IS NOT NULL
+         AND EXISTS (SELECT 1 FROM treasury_statement_lines l
+           WHERE l.account_code = i.account_code AND l.direction = 'debit'
+             AND l.amount_centimes = i.amount_centimes AND l.line_date = i.clearance_date
+             AND l.matched_journal_entry_id = i.posted_entry_id)`, [c.id, depositId, c.role, c.amount]
+    )));
+  }
+
   public updateDossierMilestones(params: {
     dossierId: number;
     status?: DossierStatus;
@@ -730,17 +794,17 @@ export class NotaryService {
       { operatorName: params.operatorName, accountCode: null, dossierId: params.dossierId, action: 'UPDATE_DOSSIER' },
       () => {
         if (params.status === 'closed') {
-          const unsettled = this.db.get<{ cnt: number }>(
-            `SELECT COUNT(*) AS cnt FROM sdc_deposits WHERE dossier_id = ? AND status != 'settled'`,
-            [params.dossierId]
+          const deposits = this.db.all<{ id: number; status: string }>(
+            'SELECT id, status FROM sdc_deposits WHERE dossier_id = ?', [params.dossierId]
           );
+          const unsettled = deposits.filter((d) => d.status !== 'settled' || !this.areSettlementChequesConfirmed(d.id)).length;
           const unmet = this.db.get<{ cnt: number }>(
             `SELECT COUNT(*) AS cnt FROM dossier_release_conditions WHERE dossier_id = ? AND is_met = 0`,
             [params.dossierId]
           );
           assertDossierCanClose({
             dossierId: params.dossierId,
-            unsettledSdcDepositsCount: unsettled?.cnt ?? 0,
+            unsettledSdcDepositsCount: unsettled,
             unmetReleaseConditionsCount: unmet?.cnt ?? 0,
           });
         }
@@ -796,6 +860,9 @@ export class NotaryService {
       this.db,
       { operatorName: params.operatorName, accountCode: params.accountCode, dossierId: params.dossierId ?? null, action: 'RECORD_INCOMING_INSTRUMENT' },
       () => {
+        if (!params.instrumentNumber.trim() || !params.drawerName.trim() || !params.payeeName.trim() || !isCalendarDate(params.issueDate)) {
+          throw new DomainComplianceError('ERR_INCOMING_INSTRUMENT_INCOMPLETE', params.accountCode, params.dossierId ?? null, {}, 'رقم وسيلة الدفع والدافع والمستفيد وتاريخ الإصدار الصحيح إلزامية.');
+        }
         assertDualAccountsAndBooksReady(
           this.getTreasuryAccounts(),
           this.getChequeBooks().map((b) => b.accountCode)
@@ -888,8 +955,14 @@ export class NotaryService {
       this.db,
       { operatorName: params.operatorName, accountCode: params.accountCode, dossierId: null, action: 'DEPOSIT_SLIP' },
       () => {
+        if (!params.slipNumber.trim() || !isCalendarDate(params.depositedAt)) {
+          throw new DomainComplianceError('ERR_DEPOSIT_SLIP_INCOMPLETE', params.accountCode, null, {}, 'رقم قسيمة الإيداع وتاريخها الصحيح إلزاميان.');
+        }
         if (params.instrumentIds.length === 0) {
           throw new DomainComplianceError('ERR_EMPTY_DEPOSIT_SLIP', params.accountCode, null, {}, 'يجب اختيار صك واحد على الأقل لقسيمة الإيداع.');
+        }
+        if (new Set(params.instrumentIds).size !== params.instrumentIds.length) {
+          throw new DomainComplianceError('ERR_DUPLICATE_INSTRUMENT_IN_SLIP', params.accountCode, null, {}, 'لا يمكن إدراج الصك نفسه مرتين في قسيمة واحدة.');
         }
         for (const id of params.instrumentIds) {
           const inst = this.db.get<Record<string, unknown>>(`SELECT * FROM instruments WHERE id = ?`, [id]);
@@ -902,6 +975,10 @@ export class NotaryService {
               { instrumentAccount: inst.account_code, slipAccount: params.accountCode },
               `ممنوع إيداع صك ${inst.account_code} بقسيمة حساب ${params.accountCode}.`
             );
+          }
+          if (!isCalendarDate(String(inst.issue_date)) || params.depositedAt < String(inst.issue_date)) {
+            throw new DomainComplianceError('ERR_DEPOSIT_BEFORE_ISSUE', params.accountCode, inst.dossier_id ? Number(inst.dossier_id) : null,
+              { instrumentId: id }, 'تاريخ الإيداع لا يمكن أن يسبق تاريخ إصدار الصك الصحيح.');
           }
           validateInstrumentTransition({
             accountCode: params.accountCode,
@@ -1010,6 +1087,12 @@ export class NotaryService {
       this.db,
       { operatorName: params.operatorName, accountCode: params.accountCode, dossierId: null, action: 'IMPORT_STATEMENT' },
       () => {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(params.periodMonth) || params.periodMonth.startsWith('0000-') ||
+            !Number.isSafeInteger(params.openingBalanceCentimes) || !Number.isSafeInteger(params.closingBalanceCentimes) ||
+            !params.sourceFilename.trim() || !params.fileHash.trim()) {
+          throw new DomainComplianceError('ERR_INVALID_STATEMENT_METADATA', params.accountCode, null, {},
+            'فترة الكشف وأرصدته الصحيحة واسم المصدر وبصمته مطلوبة.');
+        }
         const existingRefs = new Set(
           this.db
             .all<{ bank_reference: string }>(`SELECT bank_reference FROM treasury_statement_lines WHERE account_code = ?`, [
@@ -1120,6 +1203,32 @@ export class NotaryService {
         if (line.matchedJournalEntryId !== null) {
           throw new DomainComplianceError('ERR_STATEMENT_LINE_ALREADY_MATCHED', line.accountCode, null, { lineId: line.id }, 'السطر مطابق مسبقاً.');
         }
+        if (instRow.status === 'cleared') {
+          throw new DomainComplianceError('ERR_INSTRUMENT_ALREADY_CLEARED', line.accountCode, null,
+            { instrumentId: params.instrumentId }, 'الصك مطابق ومحصّل مسبقاً ولا يمكن مطابقته مرة أخرى.');
+        }
+        const issueDate = String(instRow.issue_date);
+        const depositDate = instRow.deposit_date == null ? null : String(instRow.deposit_date);
+        if (!isCalendarDate(line.lineDate) || !isCalendarDate(issueDate) || line.lineDate < issueDate ||
+            (instRow.direction === 'in' && (!depositDate || !isCalendarDate(depositDate) || line.lineDate < depositDate))) {
+          throw new DomainComplianceError('ERR_STATEMENT_MATCH_INVALID_CHRONOLOGY', line.accountCode, null,
+            { instrumentId: params.instrumentId, lineDate: line.lineDate, issueDate, depositDate },
+            'تاريخ كشف الحساب لا يمكن أن يسبق إصدار الصك أو إيداع الصك الوارد.');
+        }
+        const slip = instRow.deposit_slip_id
+          ? this.db.get<{ account_code: AccountCode }>('SELECT account_code FROM deposit_slips WHERE id = ?', [instRow.deposit_slip_id])
+          : undefined;
+        validateInstrumentTransition({
+          accountCode: line.accountCode,
+          direction: instRow.direction as InstrumentDirection,
+          fromStatus: instRow.status as InstrumentStatus,
+          toStatus: 'cleared',
+          depositSlipId: instRow.deposit_slip_id ? Number(instRow.deposit_slip_id) : null,
+          depositSlipAccountCode: slip?.account_code ?? null,
+          postedEntryId: instRow.posted_entry_id ? Number(instRow.posted_entry_id) : null,
+          matchedStatementLineAccountCode: line.accountCode,
+          clearanceDate: line.lineDate,
+        });
         if (instRow.direction === 'in' && line.direction !== 'credit') {
           throw new DomainComplianceError('ERR_STATEMENT_DIRECTION_MISMATCH', line.accountCode, null, {}, 'الصك الوارد يطابق سطراً دائناً فقط.');
         }
@@ -1212,15 +1321,13 @@ export class NotaryService {
         if (dep.status !== 'suspended') {
           throw new DomainComplianceError('ERR_TAX_DOC_REQUIRES_CLEARED_SUSPENDED_DEPOSIT', 'SDC', null, { status: dep.status }, 'لا تُسجّل وثيقة الضرائب إلا لوديعة محصّلة ومعلّقة.');
         }
-        if (!input.taxOfficeName.trim() || !input.documentRef.trim() || !input.issuedDate.trim()) {
-          throw new DomainComplianceError('ERR_TAX_CLEARANCE_DOC_INCOMPLETE', 'SDC', null, {}, 'بيانات وثيقة الوضعية الجبائية إلزامية.');
-        }
+        validateTaxClearanceDoc(input);
       },
       () => {
         const res = this.db.run(
           `INSERT INTO tax_clearance_docs (deposit_id, tax_office_name, document_ref, issued_date, has_debt, verified_debt_centimes, operator_name)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [depositId, input.taxOfficeName.trim(), input.documentRef.trim(), input.issuedDate, input.hasDebt ? 1 : 0, input.hasDebt ? input.verifiedDebtCentimes : 0, operatorName]
+          [depositId, input.taxOfficeName.trim(), input.documentRef.trim(), input.issuedDate, input.hasDebt ? 1 : 0, input.verifiedDebtCentimes, operatorName]
         );
         return res.lastInsertRowid;
       }
@@ -2072,6 +2179,7 @@ export class NotaryService {
       unpaidClientDebtCentimes: Centimes;
       taxChequeId: number | null;
       refundChequeId: number | null;
+      paymentConfirmed: boolean;
       settledAt: string;
     } | null;
   }> {
@@ -2119,6 +2227,7 @@ export class NotaryService {
               unpaidClientDebtCentimes: Number(st.unpaid_client_debt_centimes),
               taxChequeId: st.tax_cheque_id ? Number(st.tax_cheque_id) : null,
               refundChequeId: st.refund_cheque_id ? Number(st.refund_cheque_id) : null,
+              paymentConfirmed: this.areSettlementChequesConfirmed(id),
               settledAt: String(st.settled_at),
             }
           : null,

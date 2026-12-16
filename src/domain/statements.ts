@@ -1,4 +1,5 @@
 import { AccountCode, DomainComplianceError } from './errors';
+import { isCalendarDate } from './date';
 import { JournalEntryRecord } from './journal';
 import { Centimes, dzdToCentimes } from './money';
 
@@ -54,7 +55,7 @@ export function normalizeStatementRows(
     seenInFile.add(ref);
 
     const lineDate = (r.lineDate ?? '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(lineDate)) {
+    if (!isCalendarDate(lineDate)) {
       throw new DomainComplianceError(
         'ERR_STATEMENT_INVALID_DATE',
         accountCode,
@@ -64,11 +65,27 @@ export function normalizeStatementRows(
       );
     }
 
+    const valueDate = r.valueDate?.trim() || null;
+    if (valueDate !== null && !isCalendarDate(valueDate)) {
+      throw new DomainComplianceError('ERR_STATEMENT_INVALID_VALUE_DATE', accountCode, null,
+        { rowIndex: i + 1, valueDate }, `تاريخ القيمة في السطر ${i + 1} غير صالح.`);
+    }
+
     let direction: 'credit' | 'debit';
     let amountCentimes: Centimes;
 
     const debitVal = r.debit !== undefined && String(r.debit).trim() !== '' ? dzdToCentimes(r.debit) : 0;
     const creditVal = r.credit !== undefined && String(r.credit).trim() !== '' ? dzdToCentimes(r.credit) : 0;
+
+    if (debitVal < 0 || creditVal < 0 || (debitVal > 0 && creditVal > 0)) {
+      throw new DomainComplianceError('ERR_STATEMENT_AMBIGUOUS_AMOUNT', accountCode, null,
+        { rowIndex: i + 1 }, `مبالغ المدين والدائن متعارضة في السطر ${i + 1}.`);
+    }
+    const suppliedDirection = r.direction?.trim();
+    if (suppliedDirection && suppliedDirection !== 'credit' && suppliedDirection !== 'debit') {
+      throw new DomainComplianceError('ERR_STATEMENT_INVALID_DIRECTION', accountCode, null,
+        { rowIndex: i + 1 }, `اتجاه العملية في السطر ${i + 1} غير صالح.`);
+    }
 
     if (creditVal > 0 && debitVal === 0) {
       direction = 'credit';
@@ -76,8 +93,8 @@ export function normalizeStatementRows(
     } else if (debitVal > 0 && creditVal === 0) {
       direction = 'debit';
       amountCentimes = debitVal;
-    } else if (r.direction === 'credit' || r.direction === 'debit') {
-      direction = r.direction;
+    } else if (suppliedDirection === 'credit' || suppliedDirection === 'debit') {
+      direction = suppliedDirection;
       amountCentimes = dzdToCentimes(r.amount ?? 0);
     } else {
       throw new DomainComplianceError(
@@ -87,6 +104,13 @@ export function normalizeStatementRows(
         { rowIndex: i + 1, row: r },
         `تعذر تحديد مبلغ الدائن/المدين في السطر ${i + 1}.`
       );
+    }
+
+    if ((suppliedDirection && suppliedDirection !== direction) ||
+        ((debitVal > 0 || creditVal > 0) && r.amount !== undefined && String(r.amount).trim() !== '' &&
+          dzdToCentimes(r.amount) !== amountCentimes)) {
+      throw new DomainComplianceError('ERR_STATEMENT_AMBIGUOUS_AMOUNT', accountCode, null,
+        { rowIndex: i + 1 }, `اتجاه أو مبلغ السطر ${i + 1} لا يطابق أعمدة المدين والدائن.`);
     }
 
     if (amountCentimes <= 0) {
@@ -101,7 +125,7 @@ export function normalizeStatementRows(
 
     normalized.push({
       lineDate,
-      valueDate: r.valueDate?.trim() || null,
+      valueDate,
       direction,
       amountCentimes,
       bankReference: ref,

@@ -40,7 +40,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
   const [dossierNumber, setDossierNumber] = useState('');
   const [dossierType, setDossierType] = useState<DossierType>('vente_ancien');
   const [taxProfile, setTaxProfile] = useState<TaxProfile>('ancien');
-  const [prixDzd, setPrixDzd] = useState('2000000');
+  const [prixDzd, setPrixDzd] = useState('');
   const [valeurRetenueDzd, setValeurRetenueDzd] = useState('');
   const [propertyRef, setPropertyRef] = useState('');
   const [feePayerId, setFeePayerId] = useState<string>(parties[0]?.id ? String(parties[0].id) : '');
@@ -90,7 +90,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
         dossierNumber,
         dossierType,
         taxProfile,
-        prixDeclareCentimes: dzdToCentimes(prixDzd || '0'),
+        prixDeclareCentimes: dzdToCentimes(prixDzd),
         valeurRetenueCentimes: valeurRetenueDzd.trim() ? dzdToCentimes(valeurRetenueDzd) : null,
         propertyRef,
         feePayerPartyId: feePayerId ? Number(feePayerId) : null,

@@ -1,13 +1,39 @@
 import React, { useState } from 'react';
-import { Download, Lock, Plus, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
+import { Download, Lock, Plus, ShieldCheck, Upload } from 'lucide-react';
 import { NotaryService } from '../../db/repositories/notaryService';
 import { AccountCode } from '../../domain/errors';
 import { SqliteWasmAdapter } from '../../db/adapters/sqliteWasmAdapter';
 import {
-  decryptBytesFromBrowserBackup,
   encryptBytesForBrowserBackup,
   triggerBlobDownload,
 } from '../utils/browserCryptoBackup';
+
+interface FirstBookDraft {
+  bookLabel: string;
+  seriesFrom: string;
+  seriesTo: string;
+  issuedAt: string;
+}
+
+const FirstBookFields: React.FC<{ account: AccountCode; value: FirstBookDraft; onChange: (value: FirstBookDraft) => void }> = ({ account, value, onChange }) => (
+  <fieldset className="rounded-lg border border-slate-300 p-3 space-y-2 text-xs">
+    <legend className="font-bold px-1">بيانات أول دفتر {account} كما هي في الدفتر</legend>
+    <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <label>تسمية الدفتر
+        <input required value={value.bookLabel} onChange={(e) => onChange({ ...value, bookLabel: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+      <label>من رقم
+        <input required type="number" min="1" step="1" value={value.seriesFrom} onChange={(e) => onChange({ ...value, seriesFrom: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+      <label>إلى رقم
+        <input required type="number" min="1" step="1" value={value.seriesTo} onChange={(e) => onChange({ ...value, seriesTo: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+      <label>تاريخ إصدار الدفتر
+        <input required type="date" value={value.issuedAt} onChange={(e) => onChange({ ...value, issuedAt: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+    </div>
+  </fieldset>
+);
 
 interface OfficeSetupPageProps {
   service: NotaryService;
@@ -16,7 +42,6 @@ interface OfficeSetupPageProps {
   onRefresh: () => void;
   onSuccess: (msg: string) => void;
   onError: (err: unknown) => void;
-  onResetDemo: () => Promise<void>;
 }
 
 export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
@@ -26,30 +51,45 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
   onRefresh,
   onSuccess,
   onError,
-  onResetDemo,
 }) => {
   const office = service.getOfficeConfig();
   const accounts = service.getTreasuryAccounts();
   const books = service.getChequeBooks();
   const sdcAcc = accounts.find((a) => a.code === 'SDC');
   const opnAcc = accounts.find((a) => a.code === 'OPN');
+  const sdcExistingBook = books.find((b) => b.accountCode === 'SDC');
+  const opnExistingBook = books.find((b) => b.accountCode === 'OPN');
 
   const [notaryName, setNotaryName] = useState(office?.notaryName ?? '');
   const [officeAddress, setOfficeAddress] = useState(office?.officeAddress ?? '');
   const [wilayaTreasury, setWilayaTreasury] = useState(office?.wilayaTreasury ?? '');
-  const [assujettiTva, setAssujettiTva] = useState(office?.assujettiTva ?? true);
+  const [assujettiTva, setAssujettiTva] = useState<boolean | null>(office?.assujettiTva ?? null);
 
   const [sdcNumber, setSdcNumber] = useState(sdcAcc?.accountNumber ?? '');
   const [sdcRef, setSdcRef] = useState(sdcAcc?.certificateRef ?? '');
   const [opnNumber, setOpnNumber] = useState(opnAcc?.accountNumber ?? '');
   const [opnRef, setOpnRef] = useState(opnAcc?.certificateRef ?? '');
+  const [sdcTitle, setSdcTitle] = useState(sdcAcc?.certificateTitle ?? '');
+  const [sdcOpenedAt, setSdcOpenedAt] = useState(sdcAcc?.openedAt ?? '');
+  const [sdcSignatory, setSdcSignatory] = useState(sdcAcc?.authorizedSignatory ?? '');
+  const [opnTitle, setOpnTitle] = useState(opnAcc?.certificateTitle ?? '');
+  const [opnOpenedAt, setOpnOpenedAt] = useState(opnAcc?.openedAt ?? '');
+  const [opnSignatory, setOpnSignatory] = useState(opnAcc?.authorizedSignatory ?? '');
+  const [sdcBook, setSdcBook] = useState<FirstBookDraft>({
+    bookLabel: sdcExistingBook?.bookLabel ?? '', seriesFrom: sdcExistingBook ? String(sdcExistingBook.seriesFrom) : '',
+    seriesTo: sdcExistingBook ? String(sdcExistingBook.seriesTo) : '', issuedAt: sdcExistingBook?.issuedAt ?? '',
+  });
+  const [opnBook, setOpnBook] = useState<FirstBookDraft>({
+    bookLabel: opnExistingBook?.bookLabel ?? '', seriesFrom: opnExistingBook ? String(opnExistingBook.seriesFrom) : '',
+    seriesTo: opnExistingBook ? String(opnExistingBook.seriesTo) : '', issuedAt: opnExistingBook?.issuedAt ?? '',
+  });
 
   // New Cheque Book
   const [bookAccount, setBookAccount] = useState<AccountCode>('SDC');
   const [bookLabel, setBookLabel] = useState('');
-  const [seriesFrom, setSeriesFrom] = useState('1051');
-  const [seriesTo, setSeriesTo] = useState('1100');
-  const [issuedAt, setIssuedAt] = useState(new Date().toISOString().slice(0, 10));
+  const [seriesFrom, setSeriesFrom] = useState('');
+  const [seriesTo, setSeriesTo] = useState('');
+  const [issuedAt, setIssuedAt] = useState('');
 
   // Oppose book inline state
   const [opposeBookId, setOpposeBookId] = useState<number | null>(null);
@@ -57,11 +97,11 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
 
   // Backup state
   const [backupPassphrase, setBackupPassphrase] = useState('');
-  const [restorePassphrase, setRestorePassphrase] = useState('');
 
   const handleSaveOffice = (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      if (assujettiTva === null) throw new Error('يجب تحديد وضعية الخضوع للرسم على القيمة المضافة.');
       service.setupOfficeAndAccounts({
         office: {
           notaryName,
@@ -72,31 +112,23 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
         sdcAccount: {
           code: 'SDC',
           accountNumber: sdcNumber,
-          certificateTitle: sdcAcc?.certificateTitle ?? `SDC — ${wilayaTreasury}`,
+          certificateTitle: sdcTitle,
           certificateRef: sdcRef,
-          openedAt: sdcAcc?.openedAt ?? new Date().toISOString().slice(0, 10),
-          authorizedSignatory: sdcAcc?.authorizedSignatory ?? notaryName,
+          openedAt: sdcOpenedAt,
+          authorizedSignatory: sdcSignatory,
+          certificateScanPath: sdcAcc?.certificateScanPath ?? null,
         },
         opnAccount: {
           code: 'OPN',
           accountNumber: opnNumber,
-          certificateTitle: opnAcc?.certificateTitle ?? `OPN — ${wilayaTreasury}`,
+          certificateTitle: opnTitle,
           certificateRef: opnRef,
-          openedAt: opnAcc?.openedAt ?? new Date().toISOString().slice(0, 10),
-          authorizedSignatory: opnAcc?.authorizedSignatory ?? notaryName,
+          openedAt: opnOpenedAt,
+          authorizedSignatory: opnSignatory,
+          certificateScanPath: opnAcc?.certificateScanPath ?? null,
         },
-        sdcFirstBook: {
-          bookLabel: 'دفتر SDC-01',
-          seriesFrom: 1001,
-          seriesTo: 1050,
-          issuedAt: '2026-01-15',
-        },
-        opnFirstBook: {
-          bookLabel: 'دفتر OPN-01',
-          seriesFrom: 2001,
-          seriesTo: 2050,
-          issuedAt: '2026-01-15',
-        },
+        sdcFirstBook: { ...sdcBook, seriesFrom: Number(sdcBook.seriesFrom), seriesTo: Number(sdcBook.seriesTo) },
+        opnFirstBook: { ...opnBook, seriesFrom: Number(opnBook.seriesFrom), seriesTo: Number(opnBook.seriesTo) },
         operatorName,
       });
       onRefresh();
@@ -151,38 +183,7 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
       const bytes = adapter.exportBytes();
       const encrypted = await encryptBytesForBrowserBackup(bytes, backupPassphrase);
       triggerBlobDownload(encrypted, `notaire-backup-${new Date().toISOString().slice(0, 10)}.notarybak`, 'application/octet-stream');
-      onSuccess('تم تصدير النسخة الاحتياطية المشفرة (AES-256-GCM) وتنزيلها محلياً.');
-    } catch (err) {
-      onError(err);
-    }
-  };
-
-  const handleRestoreBackup = async () => {
-    try {
-      if (window.notaryElectron?.isElectron) {
-        const res = await window.notaryElectron.restoreEncryptedBackup(restorePassphrase);
-        if (res.ok) {
-          onRefresh();
-          onSuccess('تمت استعادة النسخة المشفرة إلى قاعدة بيانات المكتب بنجاح.');
-        }
-        return;
-      }
-    } catch (err) {
-      onError(err);
-    }
-  };
-
-  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const raw = new Uint8Array(await file.arrayBuffer());
-      const decrypted = await decryptBytesFromBrowserBackup(raw, restorePassphrase);
-      const { saveSnapshotToIndexedDb } = await import('../../db/adapters/sqliteWasmAdapter');
-      await saveSnapshotToIndexedDb(decrypted);
-      onSuccess('تم فك تشفير النسخة واستعادتها في التخزين المحلي. سيتم تحديث الصفحة لتحميل القاعدة المستعادة.');
-      window.setTimeout(() => window.location.reload(), 600);
+      onSuccess('تم طلب تنزيل بيانات المعاينة المشفرة. تحقق من حفظ الملف؛ لا يشمل الوثائق وليس نسخة إنتاجية.');
     } catch (err) {
       onError(err);
     }
@@ -194,17 +195,12 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-900">إعداد المكتب والحسابات والنسخ المشفر</h2>
           <p className="text-xs text-slate-600 mt-1">
-            شهادتا فتح حسابي الخزينة (SDC / OPN)، وضعية الخضوع للـ TVA، دفاتر الصكوك المستقلة، والتشفير المحلي.
+            شهادتا فتح حسابي الخزينة (SDC / OPN)، وضعية الخضوع للـ TVA ودفاتر الصكوك المستقلة.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void onResetDemo()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-100"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>إعادة ضبط البيانات التجريبية</span>
-        </button>
+        <span className="text-xs text-amber-800" role="status">
+          إعادة ضبط البيانات التجريبية متوقفة لحماية البيانات الحالية؛ لا يوجد وضع تجريبي معزول بعد.
+        </span>
       </div>
 
       {/* Office & Dual Accounts Form */}
@@ -241,14 +237,15 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
               className="w-full px-3 py-2 border border-slate-300 rounded-lg"
             />
           </label>
-          <label className="flex items-center gap-2 pt-5">
-            <input
-              type="checkbox"
-              checked={assujettiTva}
-              onChange={(e) => setAssujettiTva(e.target.checked)}
-              className="w-4 h-4"
-            />
-            <span className="text-slate-800 font-medium">المكتب خاضع للـ TVA (Assujetti TVA)</span>
+          <label className="space-y-1">
+            <span className="text-slate-600 block">وضعية الخضوع للـ TVA</span>
+            <select required value={assujettiTva === null ? '' : assujettiTva ? 'yes' : 'no'}
+              onChange={(e) => setAssujettiTva(e.target.value === '' ? null : e.target.value === 'yes')}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
+              <option value="">اختر الوضعية الحقيقية</option>
+              <option value="yes">خاضع للـ TVA</option>
+              <option value="no">غير خاضع للـ TVA</option>
+            </select>
           </label>
         </div>
 
@@ -277,6 +274,9 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
                 />
               </label>
             </div>
+            <label className="block">عنوان الشهادة <input required value={sdcTitle} onChange={(e) => setSdcTitle(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">تاريخ الفتح <input required type="date" value={sdcOpenedAt} onChange={(e) => setSdcOpenedAt(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">الموقّع المخوّل <input required value={sdcSignatory} onChange={(e) => setSdcSignatory(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
           </div>
 
           <div className="p-4 rounded-lg border border-indigo-200 bg-indigo-50/40 space-y-3 text-xs">
@@ -303,8 +303,13 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
                 />
               </label>
             </div>
+            <label className="block">عنوان الشهادة <input required value={opnTitle} onChange={(e) => setOpnTitle(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">تاريخ الفتح <input required type="date" value={opnOpenedAt} onChange={(e) => setOpnOpenedAt(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">الموقّع المخوّل <input required value={opnSignatory} onChange={(e) => setOpnSignatory(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
           </div>
         </div>
+        {!sdcExistingBook && <FirstBookFields account="SDC" value={sdcBook} onChange={setSdcBook} />}
+        {!opnExistingBook && <FirstBookFields account="OPN" value={opnBook} onChange={setOpnBook} />}
 
         <div className="flex justify-end">
           <button
@@ -455,16 +460,16 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
 
       {/* Encryption & Backup */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <p className="text-xs text-red-800" role="alert">البرنامج للمعاينة فقط. قاعدة الواجهة غير مشفرة وغير موحدة مع قاعدة Electron، والتصدير لا يشمل الوثائق.</p>
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-teal-700" />
             <h3 className="text-sm font-bold text-slate-900">
-              3. التشفير والنسخ الاحتياطي المشفر (AES-256-GCM + SQLCipher)
+              3. تصدير بيانات المعاينة المشفرة (ليس نسخة احتياطية إنتاجية)
             </h3>
           </div>
           <span className="text-xs text-slate-600">
-            وضع قاعدة البيانات الحالي:{' '}
-            <strong className="font-mono-num text-slate-900">{office?.dbCipherMode ?? adapter.mode}</strong>
+            وضع قاعدة الواجهة: <strong className="font-mono-num text-slate-900">{adapter.mode}</strong> — لا يُثبت تشفير القاعدة
           </span>
         </div>
 
@@ -484,41 +489,20 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
             <button
               type="button"
               onClick={() => void handleExportBackup()}
+              disabled={Boolean(window.notaryElectron?.isElectron)}
+              title={window.notaryElectron?.isElectron ? 'تصدير Electron متوقف حتى توحيد القاعدة' : undefined}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>تصدير نسخة مشفرة (.notarybak)</span>
+              <span>{window.notaryElectron?.isElectron ? 'تصدير Electron متوقف مؤقتاً' : 'تصدير بيانات المعاينة (.notarybak)'}</span>
             </button>
           </div>
 
-          <div className="p-4 border border-slate-200 rounded-lg space-y-3">
-            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-              <Upload className="w-3.5 h-3.5 text-slate-600" />
-              <span>فك تشفير واستعادة نسخة</span>
+          <div className="p-4 border border-amber-300 rounded-lg space-y-3 text-amber-900" role="status">
+            <div className="font-semibold flex items-center gap-1.5">
+              <Upload className="w-3.5 h-3.5" /> الاستعادة متوقفة مؤقتاً
             </div>
-            <input
-              type="password"
-              value={restorePassphrase}
-              onChange={(e) => setRestorePassphrase(e.target.value)}
-              placeholder="عبارة مرور النسخة"
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-            />
-            {window.notaryElectron?.isElectron ? (
-              <button
-                type="button"
-                onClick={() => void handleRestoreBackup()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-medium hover:bg-slate-100"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>اختيار ملف النسخة المشفرة (.notaryenc)</span>
-              </button>
-            ) : (
-              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-medium hover:bg-slate-100 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>اختيار ملف النسخة واستعادته (.notarybak)</span>
-                <input type="file" accept=".notarybak" onChange={(e) => void handleRestoreFile(e)} className="hidden" />
-              </label>
-            )}
+            <p>لحماية البيانات الحالية لن تُستبدل أي قاعدة حتى اكتمال التحقق من النسخة والاستعادة الآمنة.</p>
           </div>
         </div>
       </div>

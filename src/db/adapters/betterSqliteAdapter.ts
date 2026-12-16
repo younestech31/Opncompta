@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { MIGRATION_0001_SQL, MIGRATION_0002_SQL } from '../migrations/sqlBundle';
 import { RunResult, SqliteDb } from '../interfaces';
+import { assertSynchronousCallback, assertSynchronousResult } from '../synchronousTransaction';
 
 export interface BetterSqliteOptions {
   filePath: string;
@@ -8,21 +9,44 @@ export interface BetterSqliteOptions {
 }
 
 export class BetterSqliteAdapter implements SqliteDb {
-  public readonly mode = 'sqlcipher' as const;
+  public readonly mode: 'sqlcipher' | 'sqlite_unencrypted';
   private readonly db: Database.Database;
 
   constructor(options: BetterSqliteOptions) {
-    this.db = new Database(options.filePath);
-    if (options.sqlCipherKeyHex) {
-      // Applied when linked against SQLCipher / better-sqlite3-multiple-ciphers
+    if (options.sqlCipherKeyHex === undefined && options.filePath !== ':memory:') {
+      throw new Error('Refusing to open an unencrypted native database file');
+    }
+    this.mode = options.sqlCipherKeyHex === undefined ? 'sqlite_unencrypted' : 'sqlcipher';
+    // Verify cipher support using an in-memory probe before touching a file.
+    // Standard SQLite silently accepts unknown PRAGMAs, so PRAGMA key alone
+    // cannot demonstrate encryption. Never fall back when a key is requested.
+    if (options.sqlCipherKeyHex !== undefined) {
+      if (!/^[0-9a-fA-F]{64}$/.test(options.sqlCipherKeyHex)) {
+        throw new Error('Invalid database encryption key');
+      }
+      const probe = new Database(':memory:');
       try {
-        this.db.pragma(`key = "x'${options.sqlCipherKeyHex}'"`);
-      } catch {
-        // Standard SQLite fallback in non-SQLCipher test environments
+        const version = probe.pragma('cipher_version', { simple: true });
+        if (typeof version !== 'string' || !version.trim()) {
+          throw new Error('SQLCipher is unavailable; refusing to open the database');
+        }
+      } finally {
+        probe.close();
       }
     }
-    this.db.pragma('foreign_keys = ON');
-    this.db.pragma('journal_mode = WAL');
+    this.db = new Database(options.filePath);
+    try {
+      if (options.sqlCipherKeyHex !== undefined) {
+        this.db.pragma(`key = "x'${options.sqlCipherKeyHex}'"`);
+        // Force page access to detect a wrong key or incompatible plaintext DB.
+        this.db.prepare('SELECT count(*) FROM sqlite_master').get();
+      }
+      this.db.pragma('foreign_keys = ON');
+      this.db.pragma('journal_mode = WAL');
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
   }
 
   public initSchema(): void {
@@ -54,7 +78,12 @@ export class BetterSqliteAdapter implements SqliteDb {
   }
 
   public transaction<T>(fn: () => T): T {
-    return this.db.transaction(fn)();
+    assertSynchronousCallback(fn);
+    return this.db.transaction(() => {
+      const result = fn();
+      assertSynchronousResult(result);
+      return result;
+    })();
   }
 
   public exportBytes(): Uint8Array {

@@ -1,107 +1,67 @@
 import initSqlJs, { Database as SqlJsDatabase, SqlValue } from 'sql.js';
 import { MIGRATION_0001_SQL, MIGRATION_0002_SQL } from '../migrations/sqlBundle';
 import { RunResult, SqliteDb } from '../interfaces';
-
-const IDB_NAME = 'notaire_treasury_wasm_v1';
-const IDB_STORE = 'sqlite_snapshots';
-const IDB_KEY = 'active_db';
-
-async function loadFromIndexedDb(): Promise<Uint8Array | null> {
-  if (typeof indexedDB === 'undefined') return null;
-  return new Promise((resolve) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const getReq = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      getReq.onsuccess = () => resolve(getReq.result instanceof Uint8Array ? getReq.result : null);
-      getReq.onerror = () => resolve(null);
-    };
-    req.onerror = () => resolve(null);
-  });
-}
-
-async function saveToIndexedDb(bytes: Uint8Array): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
-  await new Promise<void>((resolve) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(bytes, IDB_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    };
-    req.onerror = () => resolve();
-  });
-}
-
-export async function saveSnapshotToIndexedDb(bytes: Uint8Array): Promise<void> {
-  await saveToIndexedDb(bytes);
-}
-
-export async function clearIndexedDbSnapshot(): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
-  await new Promise<void>((resolve) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onsuccess = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        resolve();
-        return;
-      }
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(IDB_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    };
-    req.onerror = () => resolve();
-  });
-}
+import { SnapshotQueue } from './snapshotQueue';
+import { IndexedDbSnapshotStore } from './indexedDbSnapshotStore';
+import { assertSynchronousCallback, assertSynchronousResult } from '../synchronousTransaction';
 
 export class SqliteWasmAdapter implements SqliteDb {
   public readonly mode = 'wasm_preview' as const;
   private txDepth = 0;
+  private readonly snapshots = new SnapshotQueue();
+  private persistenceFailure: Error | null = null;
 
-  private constructor(private readonly db: SqlJsDatabase) {
+  private constructor(
+    private readonly db: SqlJsDatabase,
+    private readonly store: IndexedDbSnapshotStore,
+    private persistedBytes: Uint8Array | null,
+  ) {
     this.db.run('PRAGMA foreign_keys = ON;');
   }
 
-  public static async create(options?: { wasmUrl?: string; resetPersisted?: boolean }): Promise<SqliteWasmAdapter> {
+  public static async create(options?: { wasmUrl?: string }): Promise<SqliteWasmAdapter> {
     const SQL = await initSqlJs({
       locateFile: () => options?.wasmUrl ?? '/sql-wasm.wasm',
     });
-    const saved = options?.resetPersisted ? null : await loadFromIndexedDb();
+    const store = new IndexedDbSnapshotStore();
+    const saved = await store.load();
     const db = saved ? new SQL.Database(saved) : new SQL.Database();
-    const adapter = new SqliteWasmAdapter(db);
+    const adapter = new SqliteWasmAdapter(db, store, saved);
     adapter.exec(MIGRATION_0001_SQL);
     adapter.exec(MIGRATION_0002_SQL);
+    await adapter.flushPersistence();
     return adapter;
   }
 
   public persist(): void {
     const bytes = this.db.export();
-    void saveToIndexedDb(bytes);
+    void this.snapshots.enqueue(async () => {
+      await this.store.saveIfUnchanged(this.persistedBytes, bytes);
+      this.persistedBytes = bytes;
+    }).catch((err: unknown) => {
+      this.persistenceFailure = err instanceof Error ? err : new Error(String(err));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('notary-persistence-error', { detail: err instanceof Error ? err.message : String(err) }));
+      }
+    });
+  }
+
+  public flushPersistence(): Promise<void> {
+    return this.snapshots.flush();
+  }
+
+  private assertWritable(): void {
+    if (this.persistenceFailure) throw new Error(`توقف التعديل بسبب فشل الحفظ: ${this.persistenceFailure.message}`);
   }
 
   public exec(sql: string): void {
+    this.assertWritable();
     this.db.exec(sql);
     if (this.txDepth === 0) this.persist();
   }
 
   public run(sql: string, params: unknown[] = []): RunResult {
+    this.assertWritable();
     this.db.run(sql, params as SqlValue[]);
     const changes = this.db.getRowsModified();
     const rowIdRes = this.db.exec('SELECT last_insert_rowid() AS id');
@@ -130,31 +90,37 @@ export class SqliteWasmAdapter implements SqliteDb {
   }
 
   public transaction<T>(fn: () => T): T {
+    this.assertWritable();
+    assertSynchronousCallback(fn);
     const isOuter = this.txDepth === 0;
     this.txDepth += 1;
-    if (isOuter) {
-      this.db.run('BEGIN IMMEDIATE;');
-    } else {
-      this.db.run(`SAVEPOINT sp_${this.txDepth};`);
-    }
+    let started = false;
     try {
+      if (isOuter) this.db.run('BEGIN IMMEDIATE;');
+      else this.db.run(`SAVEPOINT sp_${this.txDepth};`);
+      started = true;
       const result = fn();
+      assertSynchronousResult(result);
       if (isOuter) {
         this.db.run('COMMIT;');
+        started = false;
         this.persist();
       } else {
         this.db.run(`RELEASE SAVEPOINT sp_${this.txDepth};`);
+        started = false;
       }
       return result;
     } catch (err) {
-      try {
-        if (isOuter) {
-          this.db.run('ROLLBACK;');
-        } else {
-          this.db.run(`ROLLBACK TO SAVEPOINT sp_${this.txDepth};`);
+      if (started) {
+        try {
+          if (isOuter) this.db.run('ROLLBACK;');
+          else {
+            this.db.run(`ROLLBACK TO SAVEPOINT sp_${this.txDepth};`);
+            this.db.run(`RELEASE SAVEPOINT sp_${this.txDepth};`);
+          }
+        } catch {
+          // Preserve the original error; SQLite can already have aborted.
         }
-      } catch {
-        // Ignore rollback error if already aborted by SQLite
       }
       throw err;
     } finally {

@@ -32,20 +32,20 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
   const [selectedDepositId, setSelectedDepositId] = useState<number | null>(
     deposits.find((d) => d.status === 'suspended' && !d.taxDoc)?.id ?? deposits[0]?.id ?? null
   );
-  const [taxOfficeName, setTaxOfficeName] = useState('قباضة ضرائب بئر مراد رايس');
-  const [taxDocRef, setTaxDocRef] = useState('EXT-ROLE-2026-441');
-  const [taxIssuedDate, setTaxIssuedDate] = useState(new Date().toISOString().slice(0, 10));
+  const [taxOfficeName, setTaxOfficeName] = useState('');
+  const [taxDocRef, setTaxDocRef] = useState('');
+  const [taxIssuedDate, setTaxIssuedDate] = useState('');
   const [hasDebt, setHasDebt] = useState(true);
-  const [debtDzd, setDebtDzd] = useState('120000');
+  const [debtDzd, setDebtDzd] = useState('');
   const [settleBookId, setSettleBookId] = useState<string>(sdcBooks[0]?.id ? String(sdcBooks[0].id) : '');
 
   // OPN Outgoing cheque issuer
   const [opnBookId, setOpnBookId] = useState<string>(opnBooks[0]?.id ? String(opnBooks[0].id) : '');
   const [opnRole, setOpnRole] = useState<OpnOutgoingRole>('REGISTRATION_TAX');
   const [opnDossierId, setOpnDossierId] = useState<string>(dossiers[0]?.id ? String(dossiers[0].id) : '');
-  const [opnPayee, setOpnPayee] = useState('قابض التسجيل والطابع');
-  const [opnAmountDzd, setOpnAmountDzd] = useState('50000');
-  const [opnDocRef, setOpnDocRef] = useState('LIQ-ENREG-2026-01');
+  const [opnPayee, setOpnPayee] = useState('');
+  const [opnAmountDzd, setOpnAmountDzd] = useState('');
+  const [opnDocRef, setOpnDocRef] = useState('');
 
   // Lifecycle rejection/cancellation reason
   const [actionInstrumentId, setActionInstrumentId] = useState<number | null>(null);
@@ -59,9 +59,10 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
     const dep = selectedDeposit.amountCentimes;
     let debt = 0;
     try {
-      debt = hasDebt ? dzdToCentimes(debtDzd || '0') : 0;
+      debt = hasDebt ? dzdToCentimes(debtDzd) : 0;
+      if (hasDebt && debt <= 0) return null;
     } catch {
-      debt = 0;
+      return null;
     }
     const taxPaid = Math.min(debt, dep);
     const refund = dep - taxPaid;
@@ -102,7 +103,7 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
       });
       onRefresh();
       onSuccess(
-        `تمت تسوية الوديعة (${res.computation.caseCode}): قباضة ${formatDzd(
+        `أُصدرت شيكات التسوية (${res.computation.caseCode}) ولم يثبت الخصم بعد: قباضة ${formatDzd(
           res.computation.taxDebtPaidCentimes
         )} · رد للزبون ${formatDzd(res.computation.clientRefundCentimes)}.`
       );
@@ -205,7 +206,7 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
                     </div>
                     <div className="text-slate-500 mt-0.5">
                       ملف: <span className="font-mono-num">{d.dossierNumber ?? '—'}</span> · الحالة:{' '}
-                      <strong>{d.status}</strong> · شرط الإفراج:{' '}
+                      <strong>{d.status === 'settled' ? (d.settlement?.paymentConfirmed ? 'صُرفت الشيكات المثبتة' : 'شيكات صادرة — بانتظار إثبات الخصم') : d.status}</strong> · شرط الإفراج:{' '}
                       {d.releaseConditionMet ? 'مستوفى' : 'غير مستوفى'}
                     </div>
                   </button>
@@ -316,7 +317,7 @@ export const InstrumentsPage: React.FC<InstrumentsPageProps> = ({
                     disabled={selectedDeposit.status === 'settled'}
                     className="w-full py-2 rounded-lg bg-slate-900 text-white font-medium disabled:opacity-40"
                   >
-                    {selectedDeposit.status === 'settled' ? 'تمت تسوية الوديعة' : 'إصدار صكوك التسوية من SDC'}
+                    {selectedDeposit.status === 'settled' ? (selectedDeposit.settlement?.paymentConfirmed ? 'صُرفت الشيكات المثبتة' : 'الشيكات صادرة — بانتظار إثبات الخصم') : 'إصدار صكوك التسوية من SDC'}
                   </button>
                 </>
               ) : (

@@ -1,3 +1,4 @@
+import { isCalendarDate } from './date';
 import { AccountCode, DomainComplianceError } from './errors';
 
 export interface TreasuryAccountRecord {
@@ -16,7 +17,7 @@ export interface OfficeConfigRecord {
   wilayaTreasury: string;
   assujettiTva: boolean;
   activeTariffVersionId: number | null;
-  dbCipherMode: 'sqlcipher' | 'wasm_preview';
+  dbCipherMode: 'sqlcipher' | 'wasm_preview' | 'sqlite_unencrypted';
   lastEncryptedBackupAt?: string | null;
 }
 
@@ -127,13 +128,14 @@ export function validateTreasuryAccountInput(acc: TreasuryAccountRecord): void {
       'الرمز المعتمد يجب أن يكون SDC أو OPN فقط كما ورد في شهادة الفتح.'
     );
   }
-  if (!acc.accountNumber.trim() || !acc.certificateTitle.trim() || !acc.certificateRef.trim()) {
+  if (!acc.accountNumber.trim() || !acc.certificateTitle.trim() || !acc.certificateRef.trim() ||
+      !acc.authorizedSignatory.trim() || !isCalendarDate(acc.openedAt)) {
     throw new DomainComplianceError(
       'ERR_INCOMPLETE_CERTIFICATE',
       acc.code,
       null,
       { acc },
-      'بيانات شهادة فتح الحساب (الرقم، العنوان، المرجع) إلزامية.'
+      'بيانات شهادة فتح الحساب (الرقم، العنوان، المرجع، الموقّع وتاريخ صحيح) إلزامية.'
     );
   }
 }

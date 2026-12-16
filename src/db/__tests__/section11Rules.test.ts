@@ -16,6 +16,14 @@ function createBootedMemoryDb(): { adapter: BetterSqliteAdapter; service: Notary
 describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
   const op = 'الموثق الاختباري';
 
+  it('reports actual adapter mode instead of trusting an old SQLCipher label', () => {
+    const { adapter, service } = createBootedMemoryDb();
+    try {
+      adapter.run("UPDATE office_config SET db_cipher_mode = 'sqlcipher' WHERE id = 1");
+      expect(service.getOfficeConfig()?.dbCipherMode).toBe('sqlite_unencrypted');
+    } finally { adapter.close(); }
+  });
+
   it('enforces append-only journal_entries and same-account reversal at SQLite trigger level', () => {
     const { adapter, service } = createBootedMemoryDb();
     const entries = service.getJournalEntries();
@@ -172,7 +180,24 @@ describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
     expect(settled.taxChequeId).not.toBeNull();
     expect(settled.refundChequeId).not.toBeNull();
 
-    // Now dossier can close
+    // Issuance alone must not permit closure; both cheques require a statement debit.
+    expect(service.getSdcDeposits().find((d) => d.id === suspendedDep.id)?.settlement?.paymentConfirmed).toBe(false);
+    expect(() => service.updateDossierMilestones({ dossierId: suspendedDep.dossierId!, status: 'closed', operatorName: op })).toThrowError(DomainComplianceError);
+    const taxCheque = service.getInstruments('SDC').find((i) => i.id === settled.taxChequeId)!;
+    const refundCheque = service.getInstruments('SDC').find((i) => i.id === settled.refundChequeId)!;
+    const statement = service.importTreasuryStatement({
+      accountCode: 'SDC', periodMonth: '2026-11', openingBalanceCentimes: 0, closingBalanceCentimes: 0,
+      sourceFilename: 'paid.csv', fileHash: 'paid-unique', operatorName: op,
+      rows: [
+        { lineDate: '2026-12-16', debit: String(taxCheque.amountCentimes / 100), bankReference: 'PAID-TAX' },
+        { lineDate: '2026-12-16', debit: String(refundCheque.amountCentimes / 100), bankReference: 'PAID-REFUND' },
+      ],
+    });
+    const lines = adapter.all<{ id: number; bank_reference: string }>('SELECT id, bank_reference FROM treasury_statement_lines WHERE statement_id = ?', [statement.statementId]);
+    service.matchStatementLineToInstrument({ statementLineId: lines.find((line) => line.bank_reference === 'PAID-TAX')!.id, instrumentId: taxCheque.id, operatorName: op });
+    expect(() => service.updateDossierMilestones({ dossierId: suspendedDep.dossierId!, status: 'closed', operatorName: op })).toThrowError(DomainComplianceError);
+    service.matchStatementLineToInstrument({ statementLineId: lines.find((line) => line.bank_reference === 'PAID-REFUND')!.id, instrumentId: refundCheque.id, operatorName: op });
+    expect(service.getSdcDeposits().find((d) => d.id === suspendedDep.id)?.settlement?.paymentConfirmed).toBe(true);
     service.updateDossierMilestones({
       dossierId: suspendedDep.dossierId!,
       status: 'closed',

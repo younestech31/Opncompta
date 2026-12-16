@@ -22,9 +22,9 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
   onError,
 }) => {
   const [accountCode, setAccountCode] = useState<AccountCode>('SDC');
-  const [periodMonth, setPeriodMonth] = useState('2026-12');
-  const [openingDzd, setOpeningDzd] = useState('0');
-  const [closingDzd, setClosingDzd] = useState('620000');
+  const [periodMonth, setPeriodMonth] = useState('');
+  const [openingDzd, setOpeningDzd] = useState('');
+  const [closingDzd, setClosingDzd] = useState('');
 
   // Matching selector
   const [selectedLineId, setSelectedLineId] = useState<number | null>(null);
@@ -52,12 +52,15 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
+      if (!periodMonth || !openingDzd.trim() || !closingDzd.trim()) {
+        throw new Error('أدخل فترة الكشف ورصيديه الافتتاحي والختامي من الكشف قبل الاستيراد.');
+      }
       const { rows, fileHash } = await parseStatementFile(file);
       const res = service.importTreasuryStatement({
         accountCode,
         periodMonth,
-        openingBalanceCentimes: dzdToCentimes(openingDzd || '0'),
-        closingBalanceCentimes: dzdToCentimes(closingDzd || '0'),
+        openingBalanceCentimes: dzdToCentimes(openingDzd),
+        closingBalanceCentimes: dzdToCentimes(closingDzd),
         sourceFilename: file.name,
         fileHash,
         rows,
@@ -112,7 +115,7 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-900">كشوف الخزينة والمطابقة (Relevés & Rapprochement)</h2>
           <p className="text-xs text-slate-600 mt-1">
-            استيراد CSV/XLSX، منع الأسطر المكررة بين الكشوف المتداخلة، ومطابقة 1-إلى-1 بنفس الحساب ونفس المبلغ بالسنتيم.
+            استيراد CSV، منع الأسطر المكررة بين الكشوف المتداخلة، ومطابقة 1-إلى-1 بنفس الحساب ونفس المبلغ بالسنتيم. استيراد Excel متوقف مؤقتاً لأسباب أمنية.
           </p>
         </div>
 
@@ -142,7 +145,7 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
         </div>
       </div>
 
-      {/* Reconciliation bar + CSV/XLSX Import */}
+      {/* Reconciliation bar + CSV Import */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
           <div className="font-bold text-sm text-slate-900">معادلة المطابقة ({accountCode})</div>
@@ -176,7 +179,7 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
         <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
           <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
             <FileSpreadsheet className="w-4 h-4 text-slate-700" />
-            <span>استيراد كشف خزينة ({accountCode}) — CSV أو Excel</span>
+            <span>استيراد كشف خزينة ({accountCode}) — CSV فقط</span>
           </div>
           <div className="grid grid-cols-3 gap-3">
             <label className="space-y-1">
@@ -211,8 +214,8 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
             <span className="text-slate-500">الأعمدة المدعومة: lineDate, debit, credit, bankReference, label</span>
             <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              <span>رفع ملف CSV / XLSX</span>
-              <input type="file" accept=".csv,.xlsx,.xls" onChange={(e) => void handleFileUpload(e)} className="hidden" />
+              <span>رفع ملف CSV</span>
+              <input type="file" accept=".csv" onChange={(e) => void handleFileUpload(e)} className="hidden" />
             </label>
           </div>
         </div>
