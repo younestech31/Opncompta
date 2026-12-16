@@ -1,14 +1,18 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { ArrowLeftRight, FileSpreadsheet, Upload } from 'lucide-react';
 import { NotaryService } from '../../db/repositories/notaryService';
 import { AccountCode } from '../../domain/errors';
 import { dzdToCentimes, formatDzd } from '../../domain/money';
 import { SdcDepositKind } from '../../domain/sdcSettlement';
 import { parseStatementFile } from '../utils/statementParser';
+import { AccountStatementDraft, SdcStatementDraft } from '../workspace/ledgerWorkspace';
 
 interface StatementsPageProps {
   service: NotaryService;
+  accountCode: AccountCode;
   operatorName: string;
+  draft: AccountStatementDraft | SdcStatementDraft;
+  onUpdateDraft: (patch: Partial<SdcStatementDraft>) => void;
   onRefresh: () => void;
   onSuccess: (msg: string) => void;
   onError: (err: unknown) => void;
@@ -16,25 +20,19 @@ interface StatementsPageProps {
 
 export const StatementsPage: React.FC<StatementsPageProps> = ({
   service,
+  accountCode,
   operatorName,
+  draft,
+  onUpdateDraft,
   onRefresh,
   onSuccess,
   onError,
 }) => {
-  const [accountCode, setAccountCode] = useState<AccountCode>('SDC');
-  const [periodMonth, setPeriodMonth] = useState('');
-  const [openingDzd, setOpeningDzd] = useState('');
-  const [closingDzd, setClosingDzd] = useState('');
-
-  // Matching selector
-  const [selectedLineId, setSelectedLineId] = useState<number | null>(null);
-  const [selectedInstrumentId, setSelectedInstrumentId] = useState<number | null>(null);
-
-  // Unallocated attribution state
-  const [attrUnallocId, setAttrUnallocId] = useState<number | null>(null);
-  const [attrDossierId, setAttrDossierId] = useState<string>('');
-  const [attrPartyId, setAttrPartyId] = useState<string>(service.getParties()[0]?.id ? String(service.getParties()[0].id) : '');
-  const [attrKind, setAttrKind] = useState<SdcDepositKind>('contract_deposit');
+  const isSdc = accountCode === 'SDC';
+  const sdcDraft = draft as SdcStatementDraft;
+  const parties = service.getParties();
+  const dossiers = service.getDossiers();
+  const defaultPartyId = parties[0]?.id ? String(parties[0].id) : '';
 
   const statements = service.getStatements(accountCode);
   const lines = service.getStatementLines(accountCode);
@@ -43,24 +41,24 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
     .getInstruments(accountCode)
     .filter((i) => i.status !== 'cleared' && i.status !== 'cancelled');
   const reconciliation = service.computeCurrentReconciliation(accountCode);
-  const unallocated = service.getTodayDashboard(new Date().toISOString().slice(0, 10)).unallocatedSdcItems;
-  const parties = service.getParties();
-  const dossiers = service.getDossiers();
+  const unallocated = isSdc
+    ? service.getTodayDashboard(new Date().toISOString().slice(0, 10)).unallocatedSdcItems
+    : [];
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
-      if (!periodMonth || !openingDzd.trim() || !closingDzd.trim()) {
+      if (!draft.periodMonth || !draft.openingDzd.trim() || !draft.closingDzd.trim()) {
         throw new Error('أدخل فترة الكشف ورصيديه الافتتاحي والختامي من الكشف قبل الاستيراد.');
       }
       const { rows, fileHash } = await parseStatementFile(file);
       const res = service.importTreasuryStatement({
         accountCode,
-        periodMonth,
-        openingBalanceCentimes: dzdToCentimes(openingDzd),
-        closingBalanceCentimes: dzdToCentimes(closingDzd),
+        periodMonth: draft.periodMonth,
+        openingBalanceCentimes: dzdToCentimes(draft.openingDzd),
+        closingBalanceCentimes: dzdToCentimes(draft.closingDzd),
         sourceFilename: file.name,
         fileHash,
         rows,
@@ -74,15 +72,14 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
   };
 
   const handleMatchLine = () => {
-    if (!selectedLineId || !selectedInstrumentId) return;
+    if (!draft.selectedLineId || !draft.selectedInstrumentId) return;
     try {
       service.matchStatementLineToInstrument({
-        statementLineId: selectedLineId,
-        instrumentId: selectedInstrumentId,
+        statementLineId: draft.selectedLineId,
+        instrumentId: draft.selectedInstrumentId,
         operatorName,
       });
-      setSelectedLineId(null);
-      setSelectedInstrumentId(null);
+      onUpdateDraft({ selectedLineId: null, selectedInstrumentId: null });
       onRefresh();
       onSuccess(`تمت مطابقة سطر كشف ${accountCode} وتحويل الصك إلى محصّل فعلياً.`);
     } catch (err) {
@@ -92,16 +89,16 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
 
   const handleAttributeUnallocated = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!attrUnallocId) return;
+    if (!isSdc || !sdcDraft.attrUnallocId) return;
     try {
       service.attributeUnallocatedSdcItem({
-        unallocatedId: attrUnallocId,
-        dossierId: attrDossierId ? Number(attrDossierId) : null,
-        partyId: Number(attrPartyId),
-        depositKind: attrKind,
+        unallocatedId: sdcDraft.attrUnallocId,
+        dossierId: sdcDraft.attrDossierId ? Number(sdcDraft.attrDossierId) : null,
+        partyId: Number(sdcDraft.attrPartyId || defaultPartyId),
+        depositKind: sdcDraft.attrKind,
         operatorName,
       });
-      setAttrUnallocId(null);
+      onUpdateDraft({ attrUnallocId: null });
       onRefresh();
       onSuccess('تمت نسبة البند غير المخصص في كشف SDC إلى وديعة الزبون والملف بنجاح.');
     } catch (err) {
@@ -109,46 +106,28 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
     }
   };
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">كشوف الخزينة والمطابقة (Relevés & Rapprochement)</h2>
-          <p className="text-xs text-slate-600 mt-1">
-            استيراد CSV، منع الأسطر المكررة بين الكشوف المتداخلة، ومطابقة 1-إلى-1 بنفس الحساب ونفس المبلغ بالسنتيم. استيراد Excel متوقف مؤقتاً لأسباب أمنية.
-          </p>
-        </div>
+  const accentBorder = isSdc ? 'border-teal-200' : 'border-indigo-200';
+  const headingColor = isSdc ? 'text-teal-950' : 'text-indigo-950';
+  const primaryBtnCls = isSdc
+    ? 'bg-teal-800 hover:bg-teal-900 text-white'
+    : 'bg-indigo-900 hover:bg-indigo-950 text-white';
+  const activeRowCls = isSdc ? 'bg-teal-50/70' : 'bg-indigo-50/70';
 
-        <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-1 text-xs max-w-full">
-          <button
-            type="button"
-            onClick={() => {
-              setAccountCode('SDC');
-              setSelectedLineId(null);
-              setSelectedInstrumentId(null);
-            }}
-            className={`px-3 py-1.5 rounded-md font-medium ${accountCode === 'SDC' ? 'bg-teal-800 text-white' : 'text-slate-700'}`}
-          >
-            كشف حساب SDC
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAccountCode('OPN');
-              setSelectedLineId(null);
-              setSelectedInstrumentId(null);
-            }}
-            className={`px-3 py-1.5 rounded-md font-medium ${accountCode === 'OPN' ? 'bg-indigo-900 text-white' : 'text-slate-700'}`}
-          >
-            كشف حساب OPN
-          </button>
-        </div>
+  return (
+    <div className="space-y-6" data-testid={`workspace-statements-${accountCode}`}>
+      <div>
+        <h2 className={`text-xl font-bold ${headingColor}`}>
+          كشف الخزينة والمطابقة — مساحة {accountCode}
+        </h2>
+        <p className="text-xs text-slate-600 mt-1">
+          استيراد CSV، منع الأسطر المكررة بين الكشوف المتداخلة، ومطابقة 1-إلى-1 لنفس الحساب ({accountCode}) ونفس المبلغ بالسنتيم. استيراد Excel متوقف مؤقتاً لأسباب أمنية.
+        </p>
       </div>
 
       {/* Reconciliation bar + CSV Import */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
-          <div className="font-bold text-sm text-slate-900">معادلة المطابقة ({accountCode})</div>
+        <div className={`bg-white border ${accentBorder} rounded-xl p-5 space-y-2`}>
+          <div className={`font-bold text-sm ${headingColor}`}>معادلة المطابقة ({accountCode})</div>
           <div className="flex justify-between">
             <span className="text-slate-600">رصيد الكشف:</span>
             <span className="font-mono-num font-semibold">{formatDzd(reconciliation.statementBalanceCentimes)}</span>
@@ -176,9 +155,9 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
           </div>
         </div>
 
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
-            <FileSpreadsheet className="w-4 h-4 text-slate-700" />
+        <div className={`lg:col-span-2 bg-white border ${accentBorder} rounded-xl p-5 space-y-3`}>
+          <div className={`flex items-center gap-2 font-bold text-sm ${headingColor}`}>
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
             <span>استيراد كشف خزينة ({accountCode}) — CSV فقط</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -186,8 +165,8 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
               <span className="text-slate-600 block">الشهر (YYYY-MM)</span>
               <input
                 type="text"
-                value={periodMonth}
-                onChange={(e) => setPeriodMonth(e.target.value)}
+                value={draft.periodMonth}
+                onChange={(e) => onUpdateDraft({ periodMonth: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -195,8 +174,8 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
               <span className="text-slate-600 block">رصيد الافتتاح (دج)</span>
               <input
                 type="number"
-                value={openingDzd}
-                onChange={(e) => setOpeningDzd(e.target.value)}
+                value={draft.openingDzd}
+                onChange={(e) => onUpdateDraft({ openingDzd: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -204,17 +183,17 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
               <span className="text-slate-600 block">رصيد الإغلاق (دج)</span>
               <input
                 type="number"
-                value={closingDzd}
-                onChange={(e) => setClosingDzd(e.target.value)}
+                value={draft.closingDzd}
+                onChange={(e) => onUpdateDraft({ closingDzd: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-slate-500">الأعمدة المدعومة: lineDate, debit, credit, bankReference, label</span>
-            <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 cursor-pointer">
+            <label className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-medium cursor-pointer ${primaryBtnCls}`}>
               <Upload className="w-3.5 h-3.5" />
-              <span>رفع ملف CSV</span>
+              <span>رفع ملف CSV ({accountCode})</span>
               <input type="file" accept=".csv" onChange={(e) => void handleFileUpload(e)} className="hidden" />
             </label>
           </div>
@@ -222,17 +201,17 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
       </div>
 
       {/* 1-to-1 Matching Workspace */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
+      <div className={`bg-white border ${accentBorder} rounded-xl p-5 space-y-4 text-xs`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
-            <ArrowLeftRight className="w-4 h-4 text-slate-700 shrink-0" />
+          <div className={`flex items-center gap-2 font-bold text-sm ${headingColor}`}>
+            <ArrowLeftRight className="w-4 h-4 shrink-0" />
             <span>مطابقة 1-إلى-1 بين أسطر كشف {accountCode} والصكوك المودعة/الصادرة</span>
           </div>
           <button
             type="button"
-            disabled={!selectedLineId || !selectedInstrumentId}
+            disabled={!draft.selectedLineId || !draft.selectedInstrumentId}
             onClick={handleMatchLine}
-            className="px-4 py-2 rounded-lg bg-slate-900 text-white font-medium disabled:opacity-40"
+            className={`px-4 py-2 rounded-lg font-medium disabled:opacity-40 ${primaryBtnCls}`}
           >
             تثبيت المطابقة والتحصيل
           </button>
@@ -251,9 +230,9 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                   <button
                     key={l.id}
                     type="button"
-                    onClick={() => setSelectedLineId(l.id)}
+                    onClick={() => onUpdateDraft({ selectedLineId: l.id })}
                     className={`w-full p-3 text-right flex justify-between items-center gap-2 hover:bg-slate-50 ${
-                      selectedLineId === l.id ? 'bg-teal-50/70' : ''
+                      draft.selectedLineId === l.id ? activeRowCls : ''
                     }`}
                   >
                     <div className="min-w-0">
@@ -282,16 +261,18 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                   <button
                     key={i.id}
                     type="button"
-                    onClick={() => setSelectedInstrumentId(i.id)}
+                    onClick={() => onUpdateDraft({ selectedInstrumentId: i.id })}
                     className={`w-full p-3 text-right flex justify-between items-center gap-2 hover:bg-slate-50 ${
-                      selectedInstrumentId === i.id ? 'bg-teal-50/70' : ''
+                      draft.selectedInstrumentId === i.id ? activeRowCls : ''
                     }`}
                   >
                     <div className="min-w-0">
                       <div className="font-medium text-slate-900">
                         {i.direction === 'in' ? 'وارد' : 'صادر'} · <span className="font-mono-num">{i.instrumentNumber}</span>
                       </div>
-                      <div className="text-slate-500 truncate">{i.drawerName} → {i.payeeName}</div>
+                      <div className="text-slate-500 truncate">
+                        {i.drawerName} → {i.payeeName}
+                      </div>
                     </div>
                     <span className="font-mono-num font-bold shrink-0">{formatDzd(i.amountCentimes)}</span>
                   </button>
@@ -302,8 +283,8 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
         </div>
       </div>
 
-      {/* Unallocated SDC Credits Attribution */}
-      {accountCode === 'SDC' && unallocated.length > 0 && (
+      {/* Unallocated SDC Credits Attribution (SDC Workspace Only) */}
+      {isSdc && unallocated.length > 0 && (
         <section className="bg-white border border-amber-300 rounded-xl p-5 space-y-3 text-xs">
           <h3 className="text-sm font-bold text-amber-950">
             تحويلات / دائنات SDC غير المنسوبة ({unallocated.length}) — القسم 3.8
@@ -314,15 +295,16 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                 <div>
                   <div className="font-semibold text-slate-900">{u.label}</div>
                   <div className="text-slate-500">
-                    المرجع: <span className="font-mono-num">{u.bankReference}</span> · التاريخ: <span className="font-mono-num">{u.lineDate}</span>
+                    المرجع: <span className="font-mono-num">{u.bankReference}</span> · التاريخ:{' '}
+                    <span className="font-mono-num">{u.lineDate}</span>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-mono-num font-bold text-amber-900">{formatDzd(u.amountCentimes)}</span>
                   <button
                     type="button"
-                    onClick={() => setAttrUnallocId(u.id)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-medium"
+                    onClick={() => onUpdateDraft({ attrUnallocId: u.id })}
+                    className="px-3 py-1.5 rounded-lg bg-teal-800 text-white font-medium hover:bg-teal-900"
                   >
                     نسبة لملف وزبون
                   </button>
@@ -331,13 +313,13 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
             ))}
           </div>
 
-          {attrUnallocId !== null && (
+          {sdcDraft.attrUnallocId !== null && (
             <form onSubmit={handleAttributeUnallocated} className="pt-3 border-t border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
               <label className="space-y-1">
                 <span className="text-slate-600 block">الطرف المودع</span>
                 <select
-                  value={attrPartyId}
-                  onChange={(e) => setAttrPartyId(e.target.value)}
+                  value={sdcDraft.attrPartyId || defaultPartyId}
+                  onChange={(e) => onUpdateDraft({ attrPartyId: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
                   {parties.map((p) => (
@@ -350,8 +332,8 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
               <label className="space-y-1">
                 <span className="text-slate-600 block">الملف</span>
                 <select
-                  value={attrDossierId}
-                  onChange={(e) => setAttrDossierId(e.target.value)}
+                  value={sdcDraft.attrDossierId}
+                  onChange={(e) => onUpdateDraft({ attrDossierId: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">بدون ملف (معلّق)</option>
@@ -365,8 +347,8 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
               <label className="space-y-1">
                 <span className="text-slate-600 block">نوع الوديعة</span>
                 <select
-                  value={attrKind}
-                  onChange={(e) => setAttrKind(e.target.value as SdcDepositKind)}
+                  value={sdcDraft.attrKind}
+                  onChange={(e) => onUpdateDraft({ attrKind: e.target.value as SdcDepositKind })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="contract_deposit">وديعة عقد</option>
@@ -378,7 +360,11 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                 <button type="submit" className="px-3 py-2 rounded-lg bg-teal-800 text-white font-medium">
                   تثبيت النسبة
                 </button>
-                <button type="button" onClick={() => setAttrUnallocId(null)} className="px-3 py-2 border rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => onUpdateDraft({ attrUnallocId: null })}
+                  className="px-3 py-2 border rounded-lg"
+                >
                   إلغاء
                 </button>
               </div>

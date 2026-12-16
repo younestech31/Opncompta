@@ -8,10 +8,20 @@ import { ReceiptStatus } from '../../domain/receipt';
 import { TaxProfile } from '../../domain/tariffs';
 import { ReceiptPrintTemplate } from '../components/ReceiptPrintTemplate';
 import { INSTRUMENT_STATUS_LABELS } from '../types';
+import {
+  OpnReceiptDraft,
+  SdcIncomingKind,
+  SdcReceiptDraft,
+} from '../workspace/ledgerWorkspace';
 
 interface ReceiptsDepositPageProps {
   service: NotaryService;
+  accountCode: AccountCode;
   operatorName: string;
+  sdcDraft: SdcReceiptDraft;
+  onUpdateSdcDraft: (patch: Partial<SdcReceiptDraft>) => void;
+  opnDraft: OpnReceiptDraft;
+  onUpdateOpnDraft: (patch: Partial<OpnReceiptDraft>) => void;
   onRefresh: () => void;
   onSuccess: (msg: string) => void;
   onError: (err: unknown) => void;
@@ -19,7 +29,12 @@ interface ReceiptsDepositPageProps {
 
 export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
   service,
+  accountCode,
   operatorName,
+  sdcDraft,
+  onUpdateSdcDraft,
+  opnDraft,
+  onUpdateOpnDraft,
   onRefresh,
   onSuccess,
   onError,
@@ -28,99 +43,336 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
   const accounts = service.getTreasuryAccounts();
   const parties = service.getParties();
   const dossiers = service.getDossiers();
-  const books = service.getChequeBooks('OPN').filter((b) => b.status === 'active');
-  const instruments = service.getInstruments();
-  const receipts = service.getOpnReceipts();
+  const instruments = service.getInstruments(accountCode);
 
-  // Intake form state
-  const [accountCode, setAccountCode] = useState<AccountCode>('SDC');
-  const [kind, setKind] = useState<InstrumentKind>('bank_cheque');
-  const [sdcDepositKind, setSdcDepositKind] = useState<string>('contract_deposit');
-  const [opnTarget, setOpnTarget] = useState<'OPN_TAX_PROVISIONS' | 'OPN_ART6_ADVANCES' | 'OPN_FEES_EARNED'>('OPN_TAX_PROVISIONS');
-  const [dossierId, setDossierId] = useState<string>(dossiers[0]?.id ? String(dossiers[0].id) : '');
-  const [partyId, setPartyId] = useState<string>(parties[0]?.id ? String(parties[0].id) : '');
-  const [instrumentNumber, setInstrumentNumber] = useState('');
-  const [drawerBank, setDrawerBank] = useState('');
-  const [amountDzd, setAmountDzd] = useState('');
-  const [issueDate, setIssueDate] = useState(new Date().toISOString().slice(0, 10));
-  const [isMixed, setIsMixed] = useState(false);
+  const defaultDossierId = dossiers[0]?.id ? String(dossiers[0].id) : '';
+  const defaultPartyId = parties[0]?.id ? String(parties[0].id) : '';
+  const defaultPartyName = parties[0]?.fullName ?? '';
 
-  // Deposit slip state
-  const [slipAccount, setSlipAccount] = useState<AccountCode>('SDC');
-  const [slipNumber, setSlipNumber] = useState('');
-  const [selectedForSlip, setSelectedForSlip] = useState<number[]>([]);
-
-  // OPN Receipt creation state
-  const [recNumber, setRecNumber] = useState('');
-  const [recStatus, setRecStatus] = useState<ReceiptStatus>('draft');
-  const [recDossierId, setRecDossierId] = useState<string>(dossiers[0]?.id ? String(dossiers[0].id) : '');
-  const [recPartyId, setRecPartyId] = useState<string>(parties[0]?.id ? String(parties[0].id) : '');
-  const [recActType, setRecActType] = useState('vente_ancien');
-  const [recTaxProfile, setRecTaxProfile] = useState<TaxProfile>('ancien');
-  const [recPrixDzd, setRecPrixDzd] = useState('');
-  const [recDisbDzd, setRecDisbDzd] = useState('0');
-  const [recPaidCash, setRecPaidCash] = useState(false);
-  const [recIsArt6, setRecIsArt6] = useState(false);
   const [previewReceiptId, setPreviewReceiptId] = useState<number | null>(null);
 
-  // OPN_PROVISION_REFUND state
-  const [refundDossierId, setRefundDossierId] = useState<string>(dossiers[0]?.id ? String(dossiers[0].id) : '');
-  const [refundBookId, setRefundBookId] = useState<string>(books[0]?.id ? String(books[0].id) : '');
-  const [refundPayee, setRefundPayee] = useState(parties[0]?.fullName ?? '');
-  const [refundAmountDzd, setRefundAmountDzd] = useState('');
-  const [refundDocRef, setRefundDocRef] = useState('');
+  const handlePrintReceipt = () => {
+    onError(
+      new Error('طباعة الوصولات متوقفة مؤقتاً: يجب أولاً توفير محرك وثائق مستقل وأرشفة ثابتة مختبرة. المعاينة ليست وثيقة رسمية.')
+    );
+  };
 
-  const depositable = instruments.filter(
-    (i) => i.accountCode === slipAccount && i.direction === 'in' && (i.status === 'recorded' || i.status === 'in_hand' || i.status === 'rejected')
+  // =========================================================================
+  // SDC WORKSPACE (Strictly SDC Intake + SDC Deposit Slip — zero OPN forms)
+  // =========================================================================
+  if (accountCode === 'SDC') {
+    const effectiveDossierId = sdcDraft.dossierId || defaultDossierId;
+    const effectivePartyId = sdcDraft.partyId || defaultPartyId;
+    const depositableSdc = instruments.filter(
+      (i) => i.direction === 'in' && (i.status === 'recorded' || i.status === 'in_hand' || i.status === 'rejected')
+    );
+
+    const handleRecordSdcIncoming = (e: React.FormEvent) => {
+      e.preventDefault();
+      const party = parties.find((p) => p.id === Number(effectivePartyId));
+      try {
+        service.recordIncomingInstrument({
+          accountCode: 'SDC',
+          kind: sdcDraft.kind,
+          dossierId: effectiveDossierId ? Number(effectiveDossierId) : null,
+          partyId: Number(effectivePartyId),
+          sdcDepositKind: sdcDraft.sdcDepositKind,
+          instrumentNumber: sdcDraft.instrumentNumber,
+          drawerBank: '',
+          drawerName: party?.fullName ?? 'الزبون',
+          payeeName: office?.notaryName ?? 'الموثق',
+          originZone: 'DZ',
+          amountCentimes: dzdToCentimes(sdcDraft.amountDzd),
+          issueDate: sdcDraft.issueDate,
+          isMixedDepositAndFee: sdcDraft.isMixed,
+          markInHandImmediately: true,
+          operatorName,
+        });
+        onUpdateSdcDraft({ instrumentNumber: '', amountDzd: '', isMixed: false });
+        onRefresh();
+        onSuccess('تم تسجيل الصك/التحويل الوارد على حساب SDC (تذكير: لم يُعدّ محصّلاً بعد).');
+      } catch (err) {
+        onError(err);
+      }
+    };
+
+    const handleCreateSdcSlip = (e: React.FormEvent) => {
+      e.preventDefault();
+      try {
+        service.createDepositSlipAndDeposit({
+          accountCode: 'SDC',
+          slipNumber: sdcDraft.slipNumber,
+          depositedAt: new Date().toISOString().slice(0, 10),
+          instrumentIds: sdcDraft.selectedForSlip,
+          operatorName,
+        });
+        onUpdateSdcDraft({
+          selectedForSlip: [],
+          slipNumber: `SLIP-SDC-${Date.now().toString().slice(-4)}`,
+        });
+        onRefresh();
+        onSuccess('تم إنشاء قسيمة إيداع SDC وترحيل قيد الإيداع قيد التحصيل.');
+      } catch (err) {
+        onError(err);
+      }
+    };
+
+    return (
+      <div className="space-y-6" data-testid="workspace-receipts-SDC">
+        <div>
+          <h2 className="text-xl font-bold text-teal-950">قبض الودائع وقسيمة الإيداع — مساحة SDC</h2>
+          <p className="text-xs text-slate-600 mt-1">
+            حساب ودائع الزبائن (SDC): يقبل الشيكات المسطّرة والتحويلات فقط لودائع العقود أو العربون أو القروض. يُمنع النقد ودمج الأتعاب تماماً.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* SDC Incoming Cheque / Transfer Form */}
+          <form onSubmit={handleRecordSdcIncoming} className="bg-white border border-teal-200 rounded-xl p-5 space-y-4 text-xs">
+            <h3 className="text-sm font-bold text-teal-950">1. تسجيل صك أو تحويل وارد إلى SDC (بلا نقد)</h3>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-slate-600 block">نوع الوسيلة (صك / تحويل فقط)</span>
+                <select
+                  value={sdcDraft.kind}
+                  data-testid="incoming-kind-select"
+                  onChange={(e) => onUpdateSdcDraft({ kind: e.target.value as SdcIncomingKind })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="bank_cheque">شيك بنكي مسطّر (Chèque de banque)</option>
+                  <option value="personal_cheque">شيك عادي مسطّر (Chèque barré)</option>
+                  <option value="transfer">تحويل بنكي / بريدي (Virement)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-600 block">طبيعة وديعة SDC</span>
+                <select
+                  value={sdcDraft.sdcDepositKind}
+                  onChange={(e) => onUpdateSdcDraft({ sdcDepositKind: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="contract_deposit">وديعة ثمن / عقد (Dépôt contrat)</option>
+                  <option value="arrhes">عربون / تسبيق (Arrhes)</option>
+                  <option value="loan_deposit">وديعة قرض (Dépôt prêt)</option>
+                  <option value="sequestre">حراسة قضائية (4.7 — محظورة v1)</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-slate-600 block">الملف</span>
+                <select
+                  value={effectiveDossierId}
+                  onChange={(e) => onUpdateSdcDraft({ dossierId: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">بدون ملف حالياً</option>
+                  {dossiers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.dossierNumber}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600 block">المودع / الزبون</span>
+                <select
+                  value={effectivePartyId}
+                  onChange={(e) => onUpdateSdcDraft({ partyId: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  {parties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.fullName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="space-y-1">
+                <span className="text-slate-600 block">رقم الصك / المرجع</span>
+                <input
+                  type="text"
+                  required
+                  data-testid="sdc-instrument-number-input"
+                  value={sdcDraft.instrumentNumber}
+                  onChange={(e) => onUpdateSdcDraft({ instrumentNumber: e.target.value })}
+                  placeholder="BNA-102930"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600 block">المبلغ (دج)</span>
+                <input
+                  type="number"
+                  required
+                  data-testid="sdc-amount-input"
+                  value={sdcDraft.amountDzd}
+                  onChange={(e) => onUpdateSdcDraft({ amountDzd: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600 block">تاريخ الإصدار</span>
+                <input
+                  type="date"
+                  required
+                  value={sdcDraft.issueDate}
+                  onChange={(e) => onUpdateSdcDraft({ issueDate: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={sdcDraft.isMixed}
+                  onChange={(e) => onUpdateSdcDraft({ isMixed: e.target.checked })}
+                />
+                <span>محاولة صك مدمج (وديعة + أتعاب معاً — يُرفض تلقائياً)</span>
+              </label>
+              <button
+                type="submit"
+                data-testid="submit-incoming-instrument"
+                className="px-4 py-2 rounded-lg bg-teal-800 text-white font-medium hover:bg-teal-900"
+              >
+                تسجيل وسيلة الدفع (SDC)
+              </button>
+            </div>
+          </form>
+
+          {/* SDC Deposit Slip Form */}
+          <form onSubmit={handleCreateSdcSlip} className="bg-white border border-teal-200 rounded-xl p-5 space-y-4 text-xs">
+            <h3 className="text-sm font-bold text-teal-950">2. إعداد قسيمة إيداع للخزينة (Bordereau SDC)</h3>
+            <label className="block space-y-1">
+              <span className="text-slate-600 block">رقم قسيمة إيداع SDC</span>
+              <input
+                type="text"
+                required
+                value={sdcDraft.slipNumber}
+                onChange={(e) => onUpdateSdcDraft({ slipNumber: e.target.value })}
+                placeholder="SLIP-SDC-001"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+              />
+            </label>
+
+            <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-52 overflow-y-auto">
+              {depositableSdc.length === 0 ? (
+                <div className="p-3 text-slate-500">لا توجد صكوك في اليد جاهزة للإيداع في حساب SDC.</div>
+              ) : (
+                depositableSdc.map((i) => (
+                  <label key={i.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={sdcDraft.selectedForSlip.includes(i.id)}
+                        onChange={(e) =>
+                          onUpdateSdcDraft({
+                            selectedForSlip: e.target.checked
+                              ? [...sdcDraft.selectedForSlip, i.id]
+                              : sdcDraft.selectedForSlip.filter((x) => x !== i.id),
+                          })
+                        }
+                      />
+                      <span className="font-mono-num font-semibold">{i.instrumentNumber}</span>
+                      <span className="text-slate-600">{i.drawerName}</span>
+                      <span className="text-slate-400">({INSTRUMENT_STATUS_LABELS[i.status] ?? i.status})</span>
+                    </div>
+                    <span className="font-mono-num font-medium">{formatDzd(i.amountCentimes)}</span>
+                  </label>
+                ))
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-teal-800 text-white font-medium hover:bg-teal-900"
+              >
+                ترحيل قسيمة إيداع SDC ({sdcDraft.selectedForSlip.length})
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // OPN WORKSPACE (OPN Intake + OPN Slip + 3-Section Receipt + Provision Refund)
+  // =========================================================================
+  const books = service.getChequeBooks('OPN').filter((b) => b.status === 'active');
+  const receipts = service.getOpnReceipts();
+
+  const effectiveDossierId = opnDraft.dossierId || defaultDossierId;
+  const effectivePartyId = opnDraft.partyId || defaultPartyId;
+  const effectiveRecDossierId = opnDraft.recDossierId || defaultDossierId;
+  const effectiveRecPartyId = opnDraft.recPartyId || defaultPartyId;
+  const effectiveRefundDossierId = opnDraft.refundDossierId || defaultDossierId;
+  const effectiveRefundBookId = opnDraft.refundBookId || (books[0]?.id ? String(books[0].id) : '');
+  const effectiveRefundPayee = opnDraft.refundPayee || defaultPartyName;
+
+  const depositableOpn = instruments.filter(
+    (i) => i.direction === 'in' && (i.status === 'recorded' || i.status === 'in_hand' || i.status === 'rejected')
   );
+  const refundBalance = effectiveRefundDossierId
+    ? service.getOpnProvisionBalanceForDossier(Number(effectiveRefundDossierId))
+    : null;
+  const activePreviewReceipt = receipts.find((r) => r.id === previewReceiptId) ?? null;
 
-  const refundBalance = refundDossierId ? service.getOpnProvisionBalanceForDossier(Number(refundDossierId)) : null;
-
-  const handleRecordIncoming = (e: React.FormEvent) => {
+  const handleRecordOpnIncoming = (e: React.FormEvent) => {
     e.preventDefault();
-    const party = parties.find((p) => p.id === Number(partyId));
+    const party = parties.find((p) => p.id === Number(effectivePartyId));
     try {
       service.recordIncomingInstrument({
-        accountCode,
-        kind,
-        dossierId: dossierId ? Number(dossierId) : null,
-        partyId: Number(partyId),
-        sdcDepositKind: accountCode === 'SDC' ? sdcDepositKind : undefined,
-        opnIntakeTarget: accountCode === 'OPN' ? opnTarget : undefined,
-        instrumentNumber,
-        drawerBank,
+        accountCode: 'OPN',
+        kind: opnDraft.kind,
+        dossierId: effectiveDossierId ? Number(effectiveDossierId) : null,
+        partyId: Number(effectivePartyId),
+        opnIntakeTarget: opnDraft.opnTarget,
+        instrumentNumber: opnDraft.instrumentNumber,
+        drawerBank: '',
         drawerName: party?.fullName ?? 'الزبون',
         payeeName: office?.notaryName ?? 'الموثق',
         originZone: 'DZ',
-        amountCentimes: dzdToCentimes(amountDzd),
-        issueDate,
-        isMixedDepositAndFee: isMixed,
+        amountCentimes: dzdToCentimes(opnDraft.amountDzd),
+        issueDate: opnDraft.issueDate,
+        isMixedDepositAndFee: opnDraft.isMixed,
         markInHandImmediately: true,
         operatorName,
       });
-      setInstrumentNumber('');
+      onUpdateOpnDraft({ instrumentNumber: '', amountDzd: '', isMixed: false });
       onRefresh();
-      onSuccess(`تم تسجيل الصك الوارد على حساب ${accountCode} (تذكير: لم يُعدّ محصّلاً بعد).`);
+      onSuccess('تم تسجيل وسيلة الدفع الواردة على حساب OPN بنجاح.');
     } catch (err) {
       onError(err);
     }
   };
 
-  const handleCreateSlip = (e: React.FormEvent) => {
+  const handleCreateOpnSlip = (e: React.FormEvent) => {
     e.preventDefault();
     try {
       service.createDepositSlipAndDeposit({
-        accountCode: slipAccount,
-        slipNumber,
+        accountCode: 'OPN',
+        slipNumber: opnDraft.slipNumber,
         depositedAt: new Date().toISOString().slice(0, 10),
-        instrumentIds: selectedForSlip,
-        opnIntakeTarget: slipAccount === 'OPN' ? opnTarget : undefined,
+        instrumentIds: opnDraft.selectedForSlip,
+        opnIntakeTarget: opnDraft.opnTarget,
         operatorName,
       });
-      setSelectedForSlip([]);
-      setSlipNumber(`SLIP-${slipAccount}-${Date.now().toString().slice(-4)}`);
+      onUpdateOpnDraft({
+        selectedForSlip: [],
+        slipNumber: `SLIP-OPN-${Date.now().toString().slice(-4)}`,
+      });
       onRefresh();
-      onSuccess(`تم إنشاء قسيمة إيداع ${slipAccount} وترحيل قيد الإيداع قيد التحصيل.`);
+      onSuccess('تم إنشاء قسيمة إيداع OPN وترحيل قيد الإيداع قيد التحصيل.');
     } catch (err) {
       onError(err);
     }
@@ -130,19 +382,21 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
     e.preventDefault();
     try {
       const res = service.createOpnReceipt({
-        receiptNumber: recNumber,
-        requestedStatus: recStatus,
-        dossierId: recDossierId ? Number(recDossierId) : null,
-        payerPartyId: Number(recPartyId),
-        actType: recActType,
-        taxProfile: recTaxProfile,
-        prixDeclareCentimes: dzdToCentimes(recPrixDzd),
-        clientDisbursementsCentimes: dzdToCentimes(recDisbDzd || '0'),
-        paidByCash: recPaidCash,
-        isArt6Advance: recIsArt6,
+        receiptNumber: opnDraft.recNumber,
+        requestedStatus: opnDraft.recStatus,
+        dossierId: effectiveRecDossierId ? Number(effectiveRecDossierId) : null,
+        payerPartyId: Number(effectiveRecPartyId),
+        actType: opnDraft.recActType,
+        taxProfile: opnDraft.recTaxProfile,
+        prixDeclareCentimes: dzdToCentimes(opnDraft.recPrixDzd),
+        clientDisbursementsCentimes: dzdToCentimes(opnDraft.recDisbDzd || '0'),
+        paidByCash: opnDraft.recPaidCash,
+        isArt6Advance: opnDraft.recIsArt6,
         operatorName,
       });
-      setRecNumber(`REC-OPN-${Date.now().toString().slice(-6)}`);
+      onUpdateOpnDraft({
+        recNumber: `REC-OPN-${Date.now().toString().slice(-6)}`,
+      });
       setPreviewReceiptId(res.receiptId);
       onRefresh();
       onSuccess(`تم إصدار وصل OPN (${res.receipt.receiptStatus === 'draft' ? 'مسودة' : 'نهائي'}) بثلاثة أقسام إلزامية.`);
@@ -155,15 +409,16 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
     e.preventDefault();
     try {
       service.issueOpnOutgoingCheque({
-        opnChequeBookId: Number(refundBookId),
+        opnChequeBookId: Number(effectiveRefundBookId),
         opnRole: 'OPN_PROVISION_REFUND',
-        dossierId: refundDossierId ? Number(refundDossierId) : null,
-        payeeName: refundPayee,
-        amountCentimes: dzdToCentimes(refundAmountDzd),
+        dossierId: effectiveRefundDossierId ? Number(effectiveRefundDossierId) : null,
+        payeeName: effectiveRefundPayee,
+        amountCentimes: dzdToCentimes(opnDraft.refundAmountDzd),
         issueDate: new Date().toISOString().slice(0, 10),
-        supportingDocRef: refundDocRef,
+        supportingDocRef: opnDraft.refundDocRef,
         operatorName,
       });
+      onUpdateOpnDraft({ refundAmountDzd: '', refundDocRef: '' });
       onRefresh();
       onSuccess('تم إصدار صك استرداد فائض مؤونة OPN (OPN_PROVISION_REFUND) بنجاح.');
     } catch (err) {
@@ -171,62 +426,27 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
     }
   };
 
-  const handlePrintReceipt = () => {
-    onError(new Error('طباعة الوصولات متوقفة مؤقتاً: يجب أولاً توفير محرك وثائق مستقل وأرشفة ثابتة مختبرة. المعاينة ليست وثيقة رسمية.'));
-  };
-
-  const activePreviewReceipt = receipts.find((r) => r.id === previewReceiptId) ?? null;
-
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-testid="workspace-receipts-OPN">
       <div>
-        <h2 className="text-xl font-bold text-slate-900">القبض والودائع والوصولات (Encaissements & Reçus OPN)</h2>
+        <h2 className="text-xl font-bold text-indigo-950">قبض الرسوم والأتعاب والوصولات والمؤونة — مساحة OPN</h2>
         <p className="text-xs text-slate-600 mt-1">
-          اختر الحساب أولاً: إما وديعة زبون على SDC (صك/تحويل فقط) أو رسوم/أتعاب على OPN. كل محاولة مخالفة تُرفض وتُدوّن في السجل.
+          حساب المكتب (OPN): قبض حقوق التسجيل والإشهار والأتعاب وتسبيقات المادة 6، إصدار الوصولات ذات الأقسام الثلاثة، واسترداد فوائض المؤونات.
         </p>
       </div>
 
-      {/* Account-First Incoming Instrument Form + Deposit Slip */}
+      {/* OPN Intake + OPN Deposit Slip */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <form onSubmit={handleRecordIncoming} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
-          <h3 className="text-sm font-bold text-slate-900">1. تسجيل وسيلة دفع واردة (اختيار الحساب إلزامي أولاً)</h3>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <button
-              type="button"
-              data-testid="select-account-SDC"
-              onClick={() => setAccountCode('SDC')}
-              className={`p-3 rounded-lg border text-right ${
-                accountCode === 'SDC'
-                  ? 'border-teal-600 bg-teal-50 text-teal-950 font-bold'
-                  : 'border-slate-200 bg-white text-slate-700'
-              }`}
-            >
-              <div>حساب ودائع الزبائن (SDC)</div>
-              <div className="text-[11px] font-normal mt-0.5">وديعة عقد / عربون — يمنع النقد والرسوم</div>
-            </button>
-            <button
-              type="button"
-              data-testid="select-account-OPN"
-              onClick={() => setAccountCode('OPN')}
-              className={`p-3 rounded-lg border text-right ${
-                accountCode === 'OPN'
-                  ? 'border-indigo-600 bg-indigo-50 text-indigo-950 font-bold'
-                  : 'border-slate-200 bg-white text-slate-700'
-              }`}
-            >
-              <div>حساب المكتب (OPN)</div>
-              <div className="text-[11px] font-normal mt-0.5">حقوق التسجيل، الإشهار، الأتعاب، التسبيق</div>
-            </button>
-          </div>
+        <form onSubmit={handleRecordOpnIncoming} className="bg-white border border-indigo-200 rounded-xl p-5 space-y-4 text-xs">
+          <h3 className="text-sm font-bold text-indigo-950">1. تسجيل قبض وارد إلى حساب المكتب (OPN)</h3>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">نوع الوسيلة</span>
               <select
-                value={kind}
+                value={opnDraft.kind}
                 data-testid="incoming-kind-select"
-                onChange={(e) => setKind(e.target.value as InstrumentKind)}
+                onChange={(e) => onUpdateOpnDraft({ kind: e.target.value as InstrumentKind })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 <option value="bank_cheque">شيك بنكي مسطّر (Chèque de banque)</option>
@@ -236,42 +456,26 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               </select>
             </label>
 
-            {accountCode === 'SDC' ? (
-              <label className="space-y-1">
-                <span className="text-slate-600 block">طبيعة وديعة SDC</span>
-                <select
-                  value={sdcDepositKind}
-                  onChange={(e) => setSdcDepositKind(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="contract_deposit">وديعة ثمن / عقد (Dépôt contrat)</option>
-                  <option value="arrhes">عربون / تسبيق (Arrhes)</option>
-                  <option value="loan_deposit">وديعة قرض (Dépôt prêt)</option>
-                  <option value="sequestre">حراسة قضائية (4.7 — محظورة v1)</option>
-                </select>
-              </label>
-            ) : (
-              <label className="space-y-1">
-                <span className="text-slate-600 block">وجهة OPN</span>
-                <select
-                  value={opnTarget}
-                  onChange={(e) => setOpnTarget(e.target.value as typeof opnTarget)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="OPN_TAX_PROVISIONS">مؤونة حقوق التسجيل والإشهار</option>
-                  <option value="OPN_ART6_ADVANCES">تسبيق مصاريف وأتعاب (المادة 6)</option>
-                  <option value="OPN_FEES_EARNED">أتعاب مستحقة (Honoraires + TVA)</option>
-                </select>
-              </label>
-            )}
+            <label className="space-y-1">
+              <span className="text-slate-600 block">وجهة OPN</span>
+              <select
+                value={opnDraft.opnTarget}
+                onChange={(e) => onUpdateOpnDraft({ opnTarget: e.target.value as OpnReceiptDraft['opnTarget'] })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="OPN_TAX_PROVISIONS">مؤونة حقوق التسجيل والإشهار</option>
+                <option value="OPN_ART6_ADVANCES">تسبيق مصاريف وأتعاب (المادة 6)</option>
+                <option value="OPN_FEES_EARNED">أتعاب مستحقة (Honoraires + TVA)</option>
+              </select>
+            </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1">
               <span className="text-slate-600 block">الملف</span>
               <select
-                value={dossierId}
-                onChange={(e) => setDossierId(e.target.value)}
+                value={effectiveDossierId}
+                onChange={(e) => onUpdateOpnDraft({ dossierId: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 <option value="">بدون ملف حالياً</option>
@@ -283,10 +487,10 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               </select>
             </label>
             <label className="space-y-1">
-              <span className="text-slate-600 block">الدافع / المودع</span>
+              <span className="text-slate-600 block">الدافع</span>
               <select
-                value={partyId}
-                onChange={(e) => setPartyId(e.target.value)}
+                value={effectivePartyId}
+                onChange={(e) => onUpdateOpnDraft({ partyId: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 {parties.map((p) => (
@@ -304,9 +508,10 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="text"
                 required
-                value={instrumentNumber}
-                onChange={(e) => setInstrumentNumber(e.target.value)}
-                placeholder="BNA-102930"
+                data-testid="opn-instrument-number-input"
+                value={opnDraft.instrumentNumber}
+                onChange={(e) => onUpdateOpnDraft({ instrumentNumber: e.target.value })}
+                placeholder="BNA-OPN-201"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -315,8 +520,9 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="number"
                 required
-                value={amountDzd}
-                onChange={(e) => setAmountDzd(e.target.value)}
+                data-testid="opn-amount-input"
+                value={opnDraft.amountDzd}
+                onChange={(e) => onUpdateOpnDraft({ amountDzd: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -325,8 +531,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="date"
                 required
-                value={issueDate}
-                onChange={(e) => setIssueDate(e.target.value)}
+                value={opnDraft.issueDate}
+                onChange={(e) => onUpdateOpnDraft({ issueDate: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -334,63 +540,54 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-slate-700">
-              <input type="checkbox" checked={isMixed} onChange={(e) => setIsMixed(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={opnDraft.isMixed}
+                onChange={(e) => onUpdateOpnDraft({ isMixed: e.target.checked })}
+              />
               <span>محاولة صك مدمج (وديعة + أتعاب معاً — يُرفض تلقائياً)</span>
             </label>
             <button
               type="submit"
               data-testid="submit-incoming-instrument"
-              className="px-4 py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800"
+              className="px-4 py-2 rounded-lg bg-indigo-900 text-white font-medium hover:bg-indigo-950"
             >
-              تسجيل وسيلة الدفع ({accountCode})
+              تسجيل وسيلة الدفع (OPN)
             </button>
           </div>
         </form>
 
-        {/* Deposit Slip Form */}
-        <form onSubmit={handleCreateSlip} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
-          <h3 className="text-sm font-bold text-slate-900">2. إعداد قسيمة إيداع للخزينة (Bordereau de remise)</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-slate-600 block">حساب القسيمة</span>
-              <select
-                value={slipAccount}
-                onChange={(e) => {
-                  setSlipAccount(e.target.value as AccountCode);
-                  setSelectedForSlip([]);
-                }}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="SDC">قسيمة إيداع SDC</option>
-                <option value="OPN">قسيمة إيداع OPN</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-600 block">رقم القسيمة</span>
-              <input
-                type="text"
-                required
-                value={slipNumber}
-                onChange={(e) => setSlipNumber(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
-              />
-            </label>
-          </div>
+        {/* OPN Deposit Slip Form */}
+        <form onSubmit={handleCreateOpnSlip} className="bg-white border border-indigo-200 rounded-xl p-5 space-y-4 text-xs">
+          <h3 className="text-sm font-bold text-indigo-950">2. إعداد قسيمة إيداع للخزينة (Bordereau OPN)</h3>
+          <label className="block space-y-1">
+            <span className="text-slate-600 block">رقم قسيمة إيداع OPN</span>
+            <input
+              type="text"
+              required
+              value={opnDraft.slipNumber}
+              onChange={(e) => onUpdateOpnDraft({ slipNumber: e.target.value })}
+              placeholder="SLIP-OPN-001"
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+            />
+          </label>
 
           <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-44 overflow-y-auto">
-            {depositable.length === 0 ? (
-              <div className="p-3 text-slate-500">لا توجد صكوك في اليد جاهزة للإيداع في حساب {slipAccount}.</div>
+            {depositableOpn.length === 0 ? (
+              <div className="p-3 text-slate-500">لا توجد صكوك في اليد جاهزة للإيداع في حساب OPN.</div>
             ) : (
-              depositable.map((i) => (
+              depositableOpn.map((i) => (
                 <label key={i.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <input
                       type="checkbox"
-                      checked={selectedForSlip.includes(i.id)}
+                      checked={opnDraft.selectedForSlip.includes(i.id)}
                       onChange={(e) =>
-                        setSelectedForSlip((prev) =>
-                          e.target.checked ? [...prev, i.id] : prev.filter((x) => x !== i.id)
-                        )
+                        onUpdateOpnDraft({
+                          selectedForSlip: e.target.checked
+                            ? [...opnDraft.selectedForSlip, i.id]
+                            : opnDraft.selectedForSlip.filter((x) => x !== i.id),
+                        })
                       }
                     />
                     <span className="font-mono-num font-semibold">{i.instrumentNumber}</span>
@@ -406,9 +603,9 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
           <div className="flex justify-end">
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800"
+              className="px-4 py-2 rounded-lg bg-indigo-900 text-white font-medium hover:bg-indigo-950"
             >
-              ترحيل قسيمة الإيداع ({selectedForSlip.length})
+              ترحيل قسيمة إيداع OPN ({opnDraft.selectedForSlip.length})
             </button>
           </div>
         </form>
@@ -416,8 +613,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
 
       {/* OPN 3-Section Itemized Receipt + OPN_PROVISION_REFUND */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <form onSubmit={handleCreateReceipt} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+        <form onSubmit={handleCreateReceipt} className="bg-white border border-indigo-200 rounded-xl p-5 space-y-3 text-xs">
+          <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
             <FilePlus2 className="w-4 h-4 text-indigo-800" />
             <span>3. إصدار وصل قبض OPN بثلاثة أقسام (المرسوم 08-243 م. 7)</span>
           </div>
@@ -427,17 +624,17 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="text"
                 required
-                value={recNumber}
-                onChange={(e) => setRecNumber(e.target.value)}
+                value={opnDraft.recNumber}
+                onChange={(e) => onUpdateOpnDraft({ recNumber: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
             <label className="space-y-1">
               <span className="text-slate-600 block">الوضعية المطلوبة</span>
               <select
-                value={recStatus}
+                value={opnDraft.recStatus}
                 data-testid="receipt-status-select"
-                onChange={(e) => setRecStatus(e.target.value as ReceiptStatus)}
+                onChange={(e) => onUpdateOpnDraft({ recStatus: e.target.value as ReceiptStatus })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 <option value="draft">مسودة (Brouillon)</option>
@@ -447,8 +644,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             <label className="space-y-1">
               <span className="text-slate-600 block">الدافع</span>
               <select
-                value={recPartyId}
-                onChange={(e) => setRecPartyId(e.target.value)}
+                value={effectiveRecPartyId}
+                onChange={(e) => onUpdateOpnDraft({ recPartyId: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 {parties.map((p) => (
@@ -464,8 +661,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             <label className="space-y-1">
               <span className="text-slate-600 block">الملف</span>
               <select
-                value={recDossierId}
-                onChange={(e) => setRecDossierId(e.target.value)}
+                value={effectiveRecDossierId}
+                onChange={(e) => onUpdateOpnDraft({ recDossierId: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 <option value="">بدون ملف</option>
@@ -479,8 +676,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             <label className="space-y-1">
               <span className="text-slate-600 block">نوع العقد (شطور الأتعاب)</span>
               <select
-                value={recActType}
-                onChange={(e) => setRecActType(e.target.value)}
+                value={opnDraft.recActType}
+                onChange={(e) => onUpdateOpnDraft({ recActType: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 <option value="vente_ancien">بيع عقار قديم</option>
@@ -492,8 +689,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             <label className="space-y-1">
               <span className="text-slate-600 block">النظام الجبائي</span>
               <select
-                value={recTaxProfile}
-                onChange={(e) => setRecTaxProfile(e.target.value as TaxProfile)}
+                value={opnDraft.recTaxProfile}
+                onChange={(e) => onUpdateOpnDraft({ recTaxProfile: e.target.value as TaxProfile })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 <option value="ancien">عادي (5% + 1%)</option>
@@ -510,8 +707,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="number"
                 required
-                value={recPrixDzd}
-                onChange={(e) => setRecPrixDzd(e.target.value)}
+                value={opnDraft.recPrixDzd}
+                onChange={(e) => onUpdateOpnDraft({ recPrixDzd: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -520,8 +717,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="number"
                 required
-                value={recDisbDzd}
-                onChange={(e) => setRecDisbDzd(e.target.value)}
+                value={opnDraft.recDisbDzd}
+                onChange={(e) => onUpdateOpnDraft({ recDisbDzd: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -530,18 +727,26 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex items-center gap-4">
               <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={recIsArt6} onChange={(e) => setRecIsArt6(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={opnDraft.recIsArt6}
+                  onChange={(e) => onUpdateOpnDraft({ recIsArt6: e.target.checked })}
+                />
                 <span>تسبيق المادة 6</span>
               </label>
               <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={recPaidCash} onChange={(e) => setRecPaidCash(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={opnDraft.recPaidCash}
+                  onChange={(e) => onUpdateOpnDraft({ recPaidCash: e.target.checked })}
+                />
                 <span>دفع نقدي</span>
               </label>
             </div>
             <button
               type="submit"
               data-testid="submit-create-receipt"
-              className="px-4 py-2 rounded-lg bg-indigo-900 text-white font-medium hover:bg-indigo-800"
+              className="px-4 py-2 rounded-lg bg-indigo-900 text-white font-medium hover:bg-indigo-950"
             >
               إنشاء الوصل
             </button>
@@ -549,8 +754,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
         </form>
 
         {/* OPN_PROVISION_REFUND Card */}
-        <form onSubmit={handleIssueOpnRefund} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+        <form onSubmit={handleIssueOpnRefund} className="bg-white border border-indigo-200 rounded-xl p-5 space-y-3 text-xs">
+          <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
             <RotateCcw className="w-4 h-4 text-indigo-800" />
             <span>4. استرداد فائض مؤونة أو تسبيق م. 6 من OPN (OPN_PROVISION_REFUND)</span>
           </div>
@@ -561,8 +766,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             <label className="space-y-1">
               <span className="text-slate-600 block">الملف المعني</span>
               <select
-                value={refundDossierId}
-                onChange={(e) => setRefundDossierId(e.target.value)}
+                value={effectiveRefundDossierId}
+                onChange={(e) => onUpdateOpnDraft({ refundDossierId: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 {dossiers.map((d) => (
@@ -575,8 +780,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
             <label className="space-y-1">
               <span className="text-slate-600 block">دفتر صكوك OPN</span>
               <select
-                value={refundBookId}
-                onChange={(e) => setRefundBookId(e.target.value)}
+                value={effectiveRefundBookId}
+                onChange={(e) => onUpdateOpnDraft({ refundBookId: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
                 {books.map((b) => (
@@ -590,8 +795,13 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
 
           {refundBalance && (
             <div className="p-2.5 bg-indigo-50/60 border border-indigo-200 rounded-lg flex flex-wrap justify-between gap-2">
-              <span>المحصّل على OPN للملف: <strong className="font-mono-num">{formatDzd(refundBalance.collectedClearedCentimes)}</strong></span>
-              <span>المتاح للاسترداد: <strong className="font-mono-num text-indigo-900">{formatDzd(refundBalance.remainingRefundableCentimes)}</strong></span>
+              <span>
+                المحصّل على OPN للملف: <strong className="font-mono-num">{formatDzd(refundBalance.collectedClearedCentimes)}</strong>
+              </span>
+              <span>
+                المتاح للاسترداد:{' '}
+                <strong className="font-mono-num text-indigo-900">{formatDzd(refundBalance.remainingRefundableCentimes)}</strong>
+              </span>
             </div>
           )}
 
@@ -601,8 +811,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="text"
                 required
-                value={refundPayee}
-                onChange={(e) => setRefundPayee(e.target.value)}
+                value={effectiveRefundPayee}
+                onChange={(e) => onUpdateOpnDraft({ refundPayee: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg"
               />
             </label>
@@ -611,8 +821,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="number"
                 required
-                value={refundAmountDzd}
-                onChange={(e) => setRefundAmountDzd(e.target.value)}
+                value={opnDraft.refundAmountDzd}
+                onChange={(e) => onUpdateOpnDraft({ refundAmountDzd: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
@@ -621,14 +831,14 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <input
                 type="text"
                 required
-                value={refundDocRef}
-                onChange={(e) => setRefundDocRef(e.target.value)}
+                value={opnDraft.refundDocRef}
+                onChange={(e) => onUpdateOpnDraft({ refundDocRef: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
               />
             </label>
           </div>
           <div className="flex justify-end">
-            <button type="submit" className="px-4 py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800">
+            <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-900 text-white font-medium hover:bg-indigo-950">
               إصدار صك استرداد مؤونة OPN
             </button>
           </div>
@@ -636,9 +846,9 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
       </div>
 
       {/* Issued OPN Receipts Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-slate-900">سجل وصولات OPN الصادرة ({receipts.length})</h3>
+      <section className="bg-white border border-indigo-200 rounded-xl overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-indigo-950">سجل وصولات OPN الصادرة ({receipts.length})</h3>
           <span className="text-xs text-slate-500">الأصل + نسخ مطبوعة مدموغة بـ COPIE</span>
         </div>
         <div className="overflow-x-auto">

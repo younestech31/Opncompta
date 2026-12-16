@@ -24,6 +24,9 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
 }) => {
   const parties = service.getParties();
   const dossiers = service.getDossiers();
+  const sdcDeposits = service.getSdcDeposits();
+  const opnInstruments = service.getInstruments('OPN');
+  const opnReceipts = service.getOpnReceipts();
 
   // New Party State
   const [partyType, setPartyType] = useState<'natural' | 'legal'>('natural');
@@ -471,6 +474,53 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
                 </div>
               </div>
 
+              {(() => {
+                const dossierSdc = sdcDeposits.filter((s) => s.dossierId === d.id);
+                const dossierOpnInst = opnInstruments.filter((i) => i.dossierId === d.id);
+                const dossierOpnRec = opnReceipts.filter((r) => r.dossierId === d.id);
+                if (dossierSdc.length === 0 && dossierOpnInst.length === 0 && dossierOpnRec.length === 0) {
+                  return null;
+                }
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1" data-testid={`dossier-ledger-rows-${d.dossierNumber}`}>
+                    <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-2.5 space-y-1">
+                      <div className="font-bold text-teal-900">صفوف SDC (ودائع الزبون — لا تُجمع مع OPN)</div>
+                      {dossierSdc.length === 0 ? (
+                        <div className="text-slate-500">لا توجد ودائع SDC مرتبطة.</div>
+                      ) : (
+                        dossierSdc.map((s) => (
+                          <div key={`sdc-${s.id}`} className="flex justify-between gap-2 text-slate-800">
+                            <span>SDC · {s.depositKind} ({s.status})</span>
+                            <span className="font-mono-num font-semibold">{formatDzd(s.amountCentimes)}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-1">
+                      <div className="font-bold text-indigo-900">صفوف OPN (الرسوم والأتعاب — لا تُجمع مع SDC)</div>
+                      {dossierOpnInst.length === 0 && dossierOpnRec.length === 0 ? (
+                        <div className="text-slate-500">لا توجد حركات أو وصولات OPN مرتبطة.</div>
+                      ) : (
+                        <>
+                          {dossierOpnRec.map((r) => (
+                            <div key={`rec-${r.id}`} className="flex justify-between gap-2 text-slate-800">
+                              <span>OPN وصل {r.receiptNumber}</span>
+                              <span className="font-mono-num font-semibold">{formatDzd(r.totalCentimes)}</span>
+                            </div>
+                          ))}
+                          {dossierOpnInst.map((inst) => (
+                            <div key={`opn-${inst.id}`} className="flex justify-between gap-2 text-slate-800">
+                              <span>OPN {inst.direction === 'in' ? 'قبض' : 'صرف'} ({inst.instrumentNumber})</span>
+                              <span className="font-mono-num font-semibold">{formatDzd(inst.amountCentimes)}</span>
+                            </div>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {d.releaseConditions.length > 0 && (
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
                   <div className="font-semibold text-slate-700 flex items-center gap-1.5">
@@ -554,7 +604,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
 
       {/* Manual CTRF Export Modal */}
       {ctrfDossierId !== null && (
-        <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4 text-xs">
             <h3 className="text-sm font-bold text-slate-900">تجهيز حزمة تصدير CTRF يدوياً (القانون 05-01)</h3>
             <p className="text-slate-600 leading-relaxed">

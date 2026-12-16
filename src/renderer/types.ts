@@ -1,13 +1,30 @@
-export type NavTabId =
-  | 'today'
-  | 'receipts'
-  | 'instruments'
-  | 'statements'
-  | 'dossiers'
-  | 'tariffs'
-  | 'journal'
-  | 'setup'
-  | 'stubs';
+export type AccountTabId = 'today' | 'receipts' | 'instruments' | 'statements' | 'journal';
+
+export type SharedTabId = 'lobby' | 'dossiers' | 'tariffs' | 'setup' | 'stubs';
+
+export type NavTabId = AccountTabId | SharedTabId;
+
+export type WorkspaceScope = 'LOBBY' | 'SDC' | 'OPN';
+
+export const ACCOUNT_TAB_IDS: readonly AccountTabId[] = [
+  'today',
+  'receipts',
+  'instruments',
+  'statements',
+  'journal',
+] as const;
+
+export const SHARED_TAB_IDS: readonly SharedTabId[] = [
+  'lobby',
+  'dossiers',
+  'tariffs',
+  'setup',
+  'stubs',
+] as const;
+
+export function isAccountTabId(tab: NavTabId): tab is AccountTabId {
+  return (ACCOUNT_TAB_IDS as readonly string[]).includes(tab);
+}
 
 export interface AppFeedback {
   type: 'success' | 'error' | 'warning';

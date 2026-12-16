@@ -439,7 +439,7 @@ export const TariffsPage: React.FC<TariffsPageProps> = ({
 
       {/* Gazette Verification Modal */}
       {verifyTarget && (
-        <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4">
           <form onSubmit={handleConfirmVerify} className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4 text-xs">
             <h3 className="text-sm font-bold text-slate-900">تأكيد بند تعريفة بمرجع الجريدة الرسمية</h3>
             <div className="text-slate-700 font-medium">{verifyTarget.label}</div>
