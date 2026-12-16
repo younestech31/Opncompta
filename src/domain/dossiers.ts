@@ -25,6 +25,7 @@ export interface PartyInput {
   passportOrForeignId?: string | null;
   rcNumber?: string | null;
   nif?: string | null;
+  promoterRegNumber?: string | null;
   beneficialOwnerName?: string | null;
   beneficialOwnerDeclaredAt?: string | null;
   idDocRef?: string | null;
@@ -111,7 +112,13 @@ export function assertDossierCanClose(params: {
 export interface DossierDeadlineAlert {
   dossierId: number;
   dossierNumber: string;
-  kind: 'REGISTRATION_DEADLINE' | 'PUBLICITY_ALERT' | 'DORMANT_SDC_DEPOSIT';
+  kind:
+    | 'REGISTRATION_DEADLINE'
+    | 'PUBLICITY_ALERT'
+    | 'DORMANT_SDC_DEPOSIT'
+    | 'ART256_TAX_FILING_REMINDER'
+    | 'ART256_TAX_FILING_OVERDUE'
+    | 'ART256_30D_READY';
   severity: 'warning' | 'danger';
   messageAr: string;
   daysElapsed: number;
@@ -166,3 +173,68 @@ export function evaluateDossierDeadlines(params: {
 
   return alerts;
 }
+
+/**
+ * Unified Study §6: Art. 256 deposit milestones (Day 7 warning, Day 10 overdue, Day 30 ready to pay seller).
+ */
+export function evaluateArt256DepositMilestones(params: {
+  depositId: number;
+  dossierId: number;
+  dossierNumber: string;
+  depositKind: string;
+  depositStatus: string;
+  contractSignedAt: string | null;
+  taxRequestFiledAt: string | null;
+  taxResponseAt: string | null;
+  exemptionBasis: string | null;
+  todayIso: string;
+}): DossierDeadlineAlert[] {
+  if (params.depositStatus === 'settled' || params.depositStatus === 'disbursed') return [];
+  if (params.depositKind !== 'price_fifth' && params.depositKind !== 'contract_deposit') return [];
+  if (params.exemptionBasis && params.exemptionBasis !== 'NONE') return [];
+
+  const alerts: DossierDeadlineAlert[] = [];
+  const todayMs = Date.parse(`${params.todayIso.slice(0, 10)}T00:00:00Z`);
+
+  if (params.contractSignedAt && !params.taxRequestFiledAt && !params.taxResponseAt) {
+    const signedMs = Date.parse(`${params.contractSignedAt.slice(0, 10)}T00:00:00Z`);
+    const elapsed = Math.floor((todayMs - signedMs) / 86400000);
+    if (elapsed >= 10) {
+      alerts.push({
+        dossierId: params.dossierId,
+        dossierNumber: params.dossierNumber,
+        kind: 'ART256_TAX_FILING_OVERDUE',
+        severity: 'danger',
+        daysElapsed: elapsed,
+        messageAr: `وديعة #${params.depositId}: فات أجل 10 أيام على العقد ولم يُودع طلب الوضعية الجبائية (${elapsed} يوماً — م.256)`,
+      });
+    } else if (elapsed >= 7) {
+      alerts.push({
+        dossierId: params.dossierId,
+        dossierNumber: params.dossierNumber,
+        kind: 'ART256_TAX_FILING_REMINDER',
+        severity: 'warning',
+        daysElapsed: elapsed,
+        messageAr: `وديعة #${params.depositId}: اليوم ${elapsed} من إبرام العقد — يلزم إيداع طلب الوضعية الجبائية خلال 10 أيام (م.256)`,
+      });
+    }
+  }
+
+  if (params.taxRequestFiledAt && !params.taxResponseAt) {
+    const filedMs = Date.parse(`${params.taxRequestFiledAt.slice(0, 10)}T00:00:00Z`);
+    const elapsed = Math.floor((todayMs - filedMs) / 86400000);
+    if (elapsed >= 30 && (params.depositStatus === 'suspended' || params.depositStatus === 'tax_verified')) {
+      alerts.push({
+        dossierId: params.dossierId,
+        dossierNumber: params.dossierNumber,
+        kind: 'ART256_30D_READY',
+        severity: 'warning',
+        daysElapsed: elapsed,
+        messageAr: `وديعة #${params.depositId}: انقضت مهلة 30 يوماً (${elapsed} يوماً) على طلب م.256 دون رد — يُتاح صرف الباقي للبائع`,
+      });
+    }
+  }
+
+  return alerts;
+}
+

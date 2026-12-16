@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS parties (
   passport_or_foreign_id TEXT,
   rc_number TEXT,
   nif TEXT,
+  promoter_reg_number TEXT,
   beneficial_owner_name TEXT,
   beneficial_owner_declared_at TEXT,
   id_doc_ref TEXT,
@@ -167,7 +168,7 @@ CREATE TABLE IF NOT EXISTS dossiers (
 CREATE TABLE IF NOT EXISTS dossier_parties (
   dossier_id INTEGER NOT NULL REFERENCES dossiers(id),
   party_id INTEGER NOT NULL REFERENCES parties(id),
-  role TEXT NOT NULL CHECK (role IN ('buyer', 'seller', 'borrower', 'depositor', 'representative', 'other')),
+  role TEXT NOT NULL CHECK (role IN ('buyer', 'seller', 'borrower', 'depositor', 'representative', 'promoter', 'manager', 'other')),
   proxy_ref TEXT,
   proxy_allows_price_receipt INTEGER NOT NULL DEFAULT 0 CHECK (proxy_allows_price_receipt IN (0, 1)),
   PRIMARY KEY (dossier_id, party_id, role)
@@ -204,7 +205,7 @@ CREATE TABLE IF NOT EXISTS instruments (
   account_code TEXT NOT NULL CHECK (account_code IN ('SDC', 'OPN'))
     REFERENCES treasury_accounts(code),
   direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
-  kind TEXT NOT NULL CHECK (kind IN ('bank_cheque', 'personal_cheque', 'transfer', 'cash', 'other')),
+  kind TEXT NOT NULL CHECK (kind IN ('bank_cheque', 'personal_cheque', 'transfer', 'electronic', 'cash')),
   sdc_role TEXT CHECK (sdc_role IN ('TAX_DEBT', 'CLIENT_REFUND')),
   opn_role TEXT CHECK (opn_role IN ('REGISTRATION_TAX', 'PUBLICITY_FEE', 'OFFICE_EXPENSE', 'OPN_PROVISION_REFUND')),
   dossier_id INTEGER REFERENCES dossiers(id),
@@ -214,6 +215,7 @@ CREATE TABLE IF NOT EXISTS instruments (
   book_id INTEGER,
   cheque_number_int INTEGER,
   instrument_number TEXT NOT NULL,
+  external_ref TEXT,
   drawer_bank TEXT,
   drawer_name TEXT NOT NULL,
   payee_name TEXT NOT NULL,
@@ -235,8 +237,7 @@ CREATE TABLE IF NOT EXISTS instruments (
   posted_entry_id INTEGER,
   operator_name TEXT NOT NULL CHECK (length(trim(operator_name)) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-  CHECK (NOT (kind = 'cash' AND account_code = 'SDC')),
-  CHECK (NOT (account_code = 'SDC' AND direction = 'out' AND (sdc_role IS NULL OR opn_role IS NOT NULL OR sdc_deposit_id IS NULL OR tax_clearance_doc_id IS NULL))),
+  CHECK (NOT (account_code = 'SDC' AND direction = 'out' AND (sdc_role IS NULL OR opn_role IS NOT NULL OR sdc_deposit_id IS NULL))),
   CHECK (NOT (account_code = 'OPN' AND direction = 'out' AND (opn_role IS NULL OR sdc_role IS NOT NULL))),
   CHECK (NOT (direction = 'in' AND (sdc_role IS NOT NULL OR opn_role IS NOT NULL))),
   CHECK (NOT (opn_role = 'OPN_PROVISION_REFUND' AND (sdc_deposit_id IS NOT NULL OR dossier_id IS NULL))),
@@ -247,7 +248,7 @@ CREATE TABLE IF NOT EXISTS instruments (
     OR (
       posted_entry_id IS NOT NULL
       AND clearance_date IS NOT NULL
-      AND (direction != 'in' OR deposit_slip_id IS NOT NULL)
+      AND (direction != 'in' OR kind IN ('transfer', 'electronic') OR deposit_slip_id IS NOT NULL)
     )
   ),
   FOREIGN KEY (book_id, account_code) REFERENCES cheque_books(id, account_code),
@@ -364,13 +365,29 @@ CREATE TABLE IF NOT EXISTS sdc_deposits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   dossier_id INTEGER REFERENCES dossiers(id),
   party_id INTEGER NOT NULL REFERENCES parties(id),
-  deposit_kind TEXT NOT NULL CHECK (deposit_kind IN ('contract_deposit', 'arrhes', 'loan_deposit')),
+  payer_party_id INTEGER NOT NULL REFERENCES parties(id),
+  beneficiary_party_id INTEGER NOT NULL REFERENCES parties(id),
+  deposit_kind TEXT NOT NULL CHECK (deposit_kind IN (
+    'price_fifth', 'contract_deposit', 'company_capital', 'vefa_installment', 'arrhes', 'loan_deposit'
+  )),
   incoming_instrument_id INTEGER NOT NULL UNIQUE REFERENCES instruments(id),
   sdc_account_code TEXT NOT NULL DEFAULT 'SDC' CHECK (sdc_account_code = 'SDC'),
   matched_statement_line_id INTEGER UNIQUE,
   amount_centimes INTEGER NOT NULL CHECK (amount_centimes > 0),
-  status TEXT NOT NULL CHECK (status IN ('pending_clearance', 'suspended', 'tax_verified', 'settled')),
+  status TEXT NOT NULL CHECK (status IN ('pending_clearance', 'suspended', 'tax_verified', 'disbursed', 'settled')),
   release_condition_met INTEGER NOT NULL DEFAULT 0 CHECK (release_condition_met IN (0, 1)),
+  contract_signed_at TEXT,
+  tax_request_filed_at TEXT,
+  tax_request_receipt_ref TEXT,
+  tax_response_at TEXT,
+  exemption_basis TEXT CHECK (exemption_basis IS NULL OR exemption_basis IN (
+    'VEFA_CLEAN_TAX_EXTRACT_3M', 'SUBSIDIZED_HOUSING', 'BANK_MURABAHA', 'OTHER_STATUTORY'
+  )),
+  exemption_doc_ref TEXT,
+  exemption_doc_date TEXT,
+  company_rc_ref TEXT,
+  company_rc_date TEXT,
+  subscribed_at TEXT,
   operator_name TEXT NOT NULL CHECK (length(trim(operator_name)) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   FOREIGN KEY (matched_statement_line_id, sdc_account_code)
@@ -410,8 +427,11 @@ CREATE TABLE IF NOT EXISTS tax_clearance_docs (
 
 CREATE TABLE IF NOT EXISTS sdc_settlements (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  deposit_id INTEGER NOT NULL UNIQUE,
-  tax_clearance_doc_id INTEGER NOT NULL UNIQUE,
+  deposit_id INTEGER NOT NULL,
+  tax_clearance_doc_id INTEGER,
+  settlement_basis TEXT NOT NULL DEFAULT 'TAX_DOC' CHECK (settlement_basis IN (
+    'TAX_DOC', 'ART256_30D_TIMEOUT', 'ART257_EXEMPTION', 'COMPANY_CAPITAL_RC', 'COMPANY_CAPITAL_6M_REFUND', 'VEFA_PROMOTER_RELEASE'
+  )),
   deposit_amount_centimes INTEGER NOT NULL CHECK (deposit_amount_centimes > 0),
   verified_debt_centimes INTEGER NOT NULL CHECK (verified_debt_centimes >= 0),
   tax_debt_paid_centimes INTEGER NOT NULL CHECK (tax_debt_paid_centimes >= 0),
@@ -425,6 +445,8 @@ CREATE TABLE IF NOT EXISTS sdc_settlements (
     REFERENCES sdc_deposits(id, amount_centimes),
   FOREIGN KEY (tax_clearance_doc_id, deposit_id, verified_debt_centimes)
     REFERENCES tax_clearance_docs(id, deposit_id, verified_debt_centimes),
+  CHECK (settlement_basis != 'TAX_DOC' OR tax_clearance_doc_id IS NOT NULL),
+  CHECK (settlement_basis = 'TAX_DOC' OR verified_debt_centimes = 0),
   CHECK (tax_debt_paid_centimes = MIN(verified_debt_centimes, deposit_amount_centimes)),
   CHECK (client_refund_centimes = deposit_amount_centimes - tax_debt_paid_centimes),
   CHECK (unpaid_client_debt_centimes = MAX(verified_debt_centimes - deposit_amount_centimes, 0)),
@@ -500,7 +522,7 @@ CREATE TABLE IF NOT EXISTS opn_expenses (
 CREATE TABLE IF NOT EXISTS compliance_attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   event_type TEXT NOT NULL CHECK (event_type IN (
-    'RULE_VIOLATION_BLOCKED', 'CTRF_EXPORT_DECISION', 'RECONCILIATION_DISCREPANCY', 'TARIFF_CONFIG_VERIFIED'
+    'RULE_VIOLATION_BLOCKED', 'RULE_WARNING_OVERRIDDEN', 'CTRF_EXPORT_DECISION', 'RECONCILIATION_DISCREPANCY', 'TARIFF_CONFIG_VERIFIED'
   )),
   rule_code TEXT NOT NULL,
   account_code TEXT CHECK (account_code IN ('SDC', 'OPN')),

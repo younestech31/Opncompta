@@ -4,7 +4,13 @@ import { NotaryService } from '../../db/repositories/notaryService';
 import { DossierStatus, DossierType } from '../../domain/dossiers';
 import { dzdToCentimes, formatDzd } from '../../domain/money';
 import { TaxProfile } from '../../domain/tariffs';
-import { DOSSIER_STATUS_LABELS, DOSSIER_TYPE_LABELS } from '../types';
+import {
+  AMOUNT_LAYER_STYLES,
+  DOSSIER_STATUS_LABELS,
+  DOSSIER_TYPE_LABELS,
+  SDC_DEPOSIT_KIND_LABELS,
+  SDC_DEPOSIT_STATUS_LABELS,
+} from '../types';
 import { triggerBlobDownload } from '../utils/browserCryptoBackup';
 
 interface DossiersPageProps {
@@ -37,6 +43,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
   const [passport, setPassport] = useState('');
   const [rcNumber, setRcNumber] = useState('');
   const [nif, setNif] = useState('');
+  const [promoterRegNumber, setPromoterRegNumber] = useState('');
   const [beneficialOwner, setBeneficialOwner] = useState('');
 
   // New Dossier State
@@ -47,6 +54,8 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
   const [valeurRetenueDzd, setValeurRetenueDzd] = useState('');
   const [propertyRef, setPropertyRef] = useState('');
   const [feePayerId, setFeePayerId] = useState<string>(parties[0]?.id ? String(parties[0].id) : '');
+  const [counterpartyId, setCounterpartyId] = useState<string>('');
+  const [counterpartyRole, setCounterpartyRole] = useState<'seller' | 'promoter' | 'manager' | 'other'>('seller');
   const [releaseDesc, setReleaseDesc] = useState('');
 
   // CTRF manual export state
@@ -68,6 +77,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
         passportOrForeignId: partyType === 'natural' && !isResident ? passport : null,
         rcNumber: partyType === 'legal' ? rcNumber : null,
         nif: partyType === 'legal' ? nif : null,
+        promoterRegNumber: partyType === 'legal' && promoterRegNumber.trim() ? promoterRegNumber.trim() : null,
         beneficialOwnerName: partyType === 'legal' ? beneficialOwner : null,
         beneficialOwnerDeclaredAt: partyType === 'legal' && beneficialOwner.trim() ? new Date().toISOString().slice(0, 10) : null,
         operatorName,
@@ -78,6 +88,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
       setPassport('');
       setRcNumber('');
       setNif('');
+      setPromoterRegNumber('');
       setBeneficialOwner('');
       onRefresh();
       onSuccess('تم تسجيل الطرف في قاعدة البيانات بنجاح.');
@@ -89,6 +100,13 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
   const handleCreateDossier = (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const dossierPartiesList: Array<{ partyId: number; role: string }> = [];
+      if (feePayerId) {
+        dossierPartiesList.push({ partyId: Number(feePayerId), role: 'buyer' });
+      }
+      if (counterpartyId && counterpartyId !== feePayerId) {
+        dossierPartiesList.push({ partyId: Number(counterpartyId), role: counterpartyRole });
+      }
       service.createDossier({
         dossierNumber,
         dossierType,
@@ -97,12 +115,13 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
         valeurRetenueCentimes: valeurRetenueDzd.trim() ? dzdToCentimes(valeurRetenueDzd) : null,
         propertyRef,
         feePayerPartyId: feePayerId ? Number(feePayerId) : null,
-        parties: feePayerId ? [{ partyId: Number(feePayerId), role: 'buyer' }] : [],
+        parties: dossierPartiesList,
         releaseConditions: releaseDesc.trim() ? [{ conditionType: 'publication', description: releaseDesc.trim() }] : [],
         operatorName,
       });
       setDossierNumber('');
       setPropertyRef('');
+      setCounterpartyId('');
       setReleaseDesc('');
       onRefresh();
       onSuccess('تم فتح الملف التوثيقي وربطه بإصدار التعريفة الساري.');
@@ -250,7 +269,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <label className="space-y-1">
                 <span className="text-slate-600 block">السجل التجاري (RC)</span>
                 <input
@@ -266,6 +285,16 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
                   type="text"
                   value={nif}
                   onChange={(e) => setNif(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600 block">قيد المرقي العقاري (اختياري)</span>
+                <input
+                  type="text"
+                  value={promoterRegNumber}
+                  onChange={(e) => setPromoterRegNumber(e.target.value)}
+                  placeholder="AG-PROM-..."
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num"
                 />
               </label>
@@ -365,6 +394,39 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
                     {p.fullName}
                   </option>
                 ))}
+              </select>
+            </label>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-slate-600 block">الطرف المقابل / المستفيد (بائع / مرقّي / مسيّر — اختياري)</span>
+              <select
+                value={counterpartyId}
+                onChange={(e) => setCounterpartyId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">— بدون طرف ثانٍ —</option>
+                {parties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.fullName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-600 block">صفة الطرف المقابل في العقد</span>
+              <select
+                value={counterpartyRole}
+                onChange={(e) =>
+                  setCounterpartyRole(e.target.value as 'seller' | 'promoter' | 'manager' | 'other')
+                }
+                disabled={!counterpartyId}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+              >
+                <option value="seller">بائع (Vendeur — خُمس الثمن م.256)</option>
+                <option value="promoter">مرقّي عقاري (Promoteur — VEFA)</option>
+                <option value="manager">مسيّر الشركة (Gérant — م.567 ق.ت)</option>
+                <option value="other">طرف / مستفيد آخر (Autre)</option>
               </select>
             </label>
           </div>
@@ -484,33 +546,67 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
                 return (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1" data-testid={`dossier-ledger-rows-${d.dossierNumber}`}>
                     <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-2.5 space-y-1">
-                      <div className="font-bold text-teal-900">صفوف SDC (ودائع الزبون — لا تُجمع مع OPN)</div>
+                      <div className="font-bold text-teal-900">صفوف SDC (ودائع الزبون — لا تُجمع مع OPN ولا تُجمع الطبقات)</div>
                       {dossierSdc.length === 0 ? (
                         <div className="text-slate-500">لا توجد ودائع SDC مرتبطة.</div>
                       ) : (
                         dossierSdc.map((s) => (
-                          <div key={`sdc-${s.id}`} className="flex justify-between gap-2 text-slate-800">
-                            <span>SDC · {s.depositKind} ({s.status})</span>
+                          <div key={`sdc-${s.id}`} className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-teal-800 text-white font-mono-num text-[10px]">
+                                SDC
+                              </span>
+                              <span>
+                                {SDC_DEPOSIT_KIND_LABELS[s.depositKind] ?? s.depositKind} (
+                                {SDC_DEPOSIT_STATUS_LABELS[s.status] ?? s.status})
+                              </span>
+                              <span
+                                className={`inline-block px-1.5 py-0.5 rounded border text-[10px] ${
+                                  AMOUNT_LAYER_STYLES[s.amountLayer.layer] ?? 'bg-slate-100 border-slate-300'
+                                }`}
+                              >
+                                {s.amountLayer.labelAr}
+                              </span>
+                            </span>
                             <span className="font-mono-num font-semibold">{formatDzd(s.amountCentimes)}</span>
                           </div>
                         ))
                       )}
                     </div>
                     <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-1">
-                      <div className="font-bold text-indigo-900">صفوف OPN (الرسوم والأتعاب — لا تُجمع مع SDC)</div>
+                      <div className="font-bold text-indigo-900">صفوف OPN (الرسوم والأتعاب — لا تُجمع مع SDC ولا تُجمع الطبقات)</div>
                       {dossierOpnInst.length === 0 && dossierOpnRec.length === 0 ? (
                         <div className="text-slate-500">لا توجد حركات أو وصولات OPN مرتبطة.</div>
                       ) : (
                         <>
                           {dossierOpnRec.map((r) => (
-                            <div key={`rec-${r.id}`} className="flex justify-between gap-2 text-slate-800">
-                              <span>OPN وصل {r.receiptNumber}</span>
+                            <div key={`rec-${r.id}`} className="flex items-center justify-between gap-2 text-slate-800">
+                              <span className="flex items-center gap-1.5">
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-900 text-white font-mono-num text-[10px]">
+                                  OPN
+                                </span>
+                                <span>وصل {r.receiptNumber}</span>
+                              </span>
                               <span className="font-mono-num font-semibold">{formatDzd(r.totalCentimes)}</span>
                             </div>
                           ))}
                           {dossierOpnInst.map((inst) => (
-                            <div key={`opn-${inst.id}`} className="flex justify-between gap-2 text-slate-800">
-                              <span>OPN {inst.direction === 'in' ? 'قبض' : 'صرف'} ({inst.instrumentNumber})</span>
+                            <div key={`opn-${inst.id}`} className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-900 text-white font-mono-num text-[10px]">
+                                  OPN
+                                </span>
+                                <span>
+                                  {inst.direction === 'in' ? 'قبض' : 'صرف'} ({inst.instrumentNumber})
+                                </span>
+                                <span
+                                  className={`inline-block px-1.5 py-0.5 rounded border text-[10px] ${
+                                    AMOUNT_LAYER_STYLES[inst.amountLayer.layer] ?? 'bg-slate-100 border-slate-300'
+                                  }`}
+                                >
+                                  {inst.amountLayer.labelAr}
+                                </span>
+                              </span>
                               <span className="font-mono-num font-semibold">{formatDzd(inst.amountCentimes)}</span>
                             </div>
                           ))}
@@ -591,7 +687,7 @@ export const DossiersPage: React.FC<DossiersPageProps> = ({
                   <td className="py-2.5 px-4 font-mono-num text-slate-800">
                     {p.partyType === 'natural'
                       ? p.nin || p.passportOrForeignId || '—'
-                      : `RC: ${p.rcNumber || '—'} · NIF: ${p.nif || '—'}`}
+                      : `RC: ${p.rcNumber || '—'} · NIF: ${p.nif || '—'}${p.promoterRegNumber ? ` · اعتماد مرقّي: ${p.promoterRegNumber}` : ''}`}
                   </td>
                   <td className="py-2.5 px-4 text-slate-700">{p.beneficialOwnerName || '—'}</td>
                   <td className="py-2.5 px-4 text-slate-600">{p.address}</td>

@@ -59,23 +59,27 @@ describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
     adapter.close();
   });
 
-  it('rejects cash on SDC and cash on real estate / vehicles, and logs attempts', () => {
+  it('enforces Art. 207 cash ban on real estate/vehicles on both SDC and OPN, and logs warning override for other cash intakes', () => {
     const { adapter, service } = createBootedMemoryDb();
     const parties = service.getParties();
     const dossiers = service.getDossiers();
     const venteDossier = dossiers.find((d) => d.dossierType === 'vente_ancien')!;
+    const hypothequeDossier = dossiers.find((d) => d.dossierType === 'hypotheque')!;
 
+    // Art. 207 bans cash on real estate on BOTH SDC and OPN, even with an overrideReason
     expect(() =>
       service.recordIncomingInstrument({
         accountCode: 'SDC',
         kind: 'cash',
         dossierId: venteDossier.id,
         partyId: parties[0].id,
+        sdcDepositKind: 'price_fifth',
         instrumentNumber: 'CASH-1',
         drawerName: parties[0].fullName,
         payeeName: 'الموثق',
         amountCentimes: dzdToCentimes('50000'),
         issueDate: '2026-12-15',
+        overrideReason: 'اختبار',
         operatorName: op,
       })
     ).toThrowError(DomainComplianceError);
@@ -91,17 +95,46 @@ describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
         payeeName: 'الموثق',
         amountCentimes: dzdToCentimes('50000'),
         issueDate: '2026-12-15',
+        overrideReason: 'اختبار',
         operatorName: op,
       })
     ).toThrowError(DomainComplianceError);
 
-    // Raw SQLite CHECK constraint must also block cash on SDC even bypassing domain
+    // Cash on non-Art.207 SDC deposit requires written overrideReason and logs RULE_WARNING_OVERRIDDEN
     expect(() =>
-      adapter.run(
-        `INSERT INTO instruments (internal_ref, account_code, direction, kind, instrument_number, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name)
-         VALUES ('RAW-CASH', 'SDC', 'in', 'cash', '1', 'A', 'B', 1000, '2026-12-15', 'recorded', 'op')`
-      )
-    ).toThrow();
+      service.recordIncomingInstrument({
+        accountCode: 'SDC',
+        kind: 'cash',
+        dossierId: hypothequeDossier.id,
+        partyId: parties[0].id,
+        sdcDepositKind: 'arrhes',
+        instrumentNumber: 'CASH-3',
+        drawerName: parties[0].fullName,
+        payeeName: 'الموثق',
+        amountCentimes: dzdToCentimes('50000'),
+        issueDate: '2026-12-15',
+        operatorName: op,
+      })
+    ).toThrowError(DomainComplianceError);
+
+    const cashOk = service.recordIncomingInstrument({
+      accountCode: 'SDC',
+      kind: 'cash',
+      dossierId: hypothequeDossier.id,
+      partyId: parties[0].id,
+      sdcDepositKind: 'arrhes',
+      instrumentNumber: 'CASH-4',
+      drawerName: parties[0].fullName,
+      payeeName: 'الموثق',
+      amountCentimes: dzdToCentimes('50000'),
+      issueDate: '2026-12-15',
+      overrideReason: 'إيداع نقدي استثنائي برخصة الموثق',
+      operatorName: op,
+    });
+    expect(cashOk.instrumentId).toBeGreaterThan(0);
+    expect(
+      service.getComplianceAttempts().some((a) => a.eventType === 'RULE_WARNING_OVERRIDDEN')
+    ).toBe(true);
 
     adapter.close();
   });
@@ -147,12 +180,12 @@ describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
       })
     ).toThrowError(DomainComplianceError);
 
-    // Cannot settle SDC before recording tax_clearance_doc
+    // Cannot settle SDC before recording tax_clearance_doc (and before 30-day Art. 256 deadline on 2026-12-15)
     expect(() =>
       service.executeSdcSettlement({
         depositId: suspendedDep.id,
         sdcChequeBookId: sdcBook.id,
-        issueDate: '2026-12-15',
+        issueDate: '2026-12-10',
         operatorName: op,
       })
     ).toThrowError(DomainComplianceError);
@@ -180,11 +213,19 @@ describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
     expect(settled.taxChequeId).not.toBeNull();
     expect(settled.refundChequeId).not.toBeNull();
 
+    // Seeded DOS-2026-014 is price_fifth (buyer pays, seller is beneficiary of remainder)
+    const afterIssuanceDep = service.getSdcDeposits().find((d) => d.id === suspendedDep.id)!;
+    expect(afterIssuanceDep.depositKind).toBe('price_fifth');
+    expect(afterIssuanceDep.payerPartyName).toBe('كريم منصوري');
+    expect(afterIssuanceDep.beneficiaryPartyName).toBe('نادية قاسمي');
+    expect(afterIssuanceDep.status).toBe('disbursed');
+    expect(afterIssuanceDep.settlement?.paymentConfirmed).toBe(false);
+
     // Issuance alone must not permit closure; both cheques require a statement debit.
-    expect(service.getSdcDeposits().find((d) => d.id === suspendedDep.id)?.settlement?.paymentConfirmed).toBe(false);
     expect(() => service.updateDossierMilestones({ dossierId: suspendedDep.dossierId!, status: 'closed', operatorName: op })).toThrowError(DomainComplianceError);
     const taxCheque = service.getInstruments('SDC').find((i) => i.id === settled.taxChequeId)!;
     const refundCheque = service.getInstruments('SDC').find((i) => i.id === settled.refundChequeId)!;
+    expect(refundCheque.payeeName).toBe('نادية قاسمي');
     const statement = service.importTreasuryStatement({
       accountCode: 'SDC', periodMonth: '2026-11', openingBalanceCentimes: 0, closingBalanceCentimes: 0,
       sourceFilename: 'paid.csv', fileHash: 'paid-unique', operatorName: op,
@@ -195,9 +236,12 @@ describe('Section 11 & 12.2 Rules + SQLite Trigger Enforcement', () => {
     });
     const lines = adapter.all<{ id: number; bank_reference: string }>('SELECT id, bank_reference FROM treasury_statement_lines WHERE statement_id = ?', [statement.statementId]);
     service.matchStatementLineToInstrument({ statementLineId: lines.find((line) => line.bank_reference === 'PAID-TAX')!.id, instrumentId: taxCheque.id, operatorName: op });
+    expect(service.getSdcDeposits().find((d) => d.id === suspendedDep.id)?.status).toBe('disbursed');
     expect(() => service.updateDossierMilestones({ dossierId: suspendedDep.dossierId!, status: 'closed', operatorName: op })).toThrowError(DomainComplianceError);
     service.matchStatementLineToInstrument({ statementLineId: lines.find((line) => line.bank_reference === 'PAID-REFUND')!.id, instrumentId: refundCheque.id, operatorName: op });
-    expect(service.getSdcDeposits().find((d) => d.id === suspendedDep.id)?.settlement?.paymentConfirmed).toBe(true);
+    const settledDep = service.getSdcDeposits().find((d) => d.id === suspendedDep.id)!;
+    expect(settledDep.status).toBe('settled');
+    expect(settledDep.settlement?.paymentConfirmed).toBe(true);
     service.updateDossierMilestones({
       dossierId: suspendedDep.dossierId!,
       status: 'closed',

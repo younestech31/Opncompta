@@ -4,6 +4,7 @@ import { NotaryService } from '../../db/repositories/notaryService';
 import { AccountCode } from '../../domain/errors';
 import { dzdToCentimes, formatDzd } from '../../domain/money';
 import { SdcDepositKind } from '../../domain/sdcSettlement';
+import { AMOUNT_LAYER_STYLES, SDC_DEPOSIT_KIND_LABELS } from '../types';
 import { parseStatementFile } from '../utils/statementParser';
 import { AccountStatementDraft, SdcStatementDraft } from '../workspace/ledgerWorkspace';
 
@@ -95,12 +96,13 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
         unallocatedId: sdcDraft.attrUnallocId,
         dossierId: sdcDraft.attrDossierId ? Number(sdcDraft.attrDossierId) : null,
         partyId: Number(sdcDraft.attrPartyId || defaultPartyId),
+        beneficiaryPartyId: sdcDraft.attrBeneficiaryPartyId ? Number(sdcDraft.attrBeneficiaryPartyId) : null,
         depositKind: sdcDraft.attrKind,
         operatorName,
       });
       onUpdateDraft({ attrUnallocId: null });
       onRefresh();
-      onSuccess('تمت نسبة البند غير المخصص في كشف SDC إلى وديعة الزبون والملف بنجاح.');
+      onSuccess('تمت نسبة البند غير المخصص في كشف SDC كتحويل مباشر إلى وديعة الزبون والملف بنجاح.');
     } catch (err) {
       onError(err);
     }
@@ -266,9 +268,25 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                       draft.selectedInstrumentId === i.id ? activeRowCls : ''
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-900">
-                        {i.direction === 'in' ? 'وارد' : 'صادر'} · <span className="font-mono-num">{i.instrumentNumber}</span>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900">
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-mono-num text-[10px] font-bold ${
+                            i.accountCode === 'SDC' ? 'bg-teal-100 text-teal-900' : 'bg-indigo-100 text-indigo-900'
+                          }`}
+                        >
+                          {i.accountCode}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                            AMOUNT_LAYER_STYLES[i.amountLayer.layer] ?? ''
+                          }`}
+                        >
+                          {i.amountLayer.labelAr}
+                        </span>
+                        <span>
+                          {i.direction === 'in' ? 'وارد' : 'صادر'} · <span className="font-mono-num">{i.instrumentNumber}</span>
+                        </span>
                       </div>
                       <div className="text-slate-500 truncate">
                         {i.drawerName} → {i.payeeName}
@@ -314,14 +332,29 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
           </div>
 
           {sdcDraft.attrUnallocId !== null && (
-            <form onSubmit={handleAttributeUnallocated} className="pt-3 border-t border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+            <form onSubmit={handleAttributeUnallocated} className="pt-3 border-t border-slate-200 grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
               <label className="space-y-1">
-                <span className="text-slate-600 block">الطرف المودع</span>
+                <span className="text-slate-600 block">الطرف المودِع</span>
                 <select
                   value={sdcDraft.attrPartyId || defaultPartyId}
                   onChange={(e) => onUpdateDraft({ attrPartyId: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
+                  {parties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.fullName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600 block">المستفيد الشرعي (اختياري)</span>
+                <select
+                  value={sdcDraft.attrBeneficiaryPartyId}
+                  onChange={(e) => onUpdateDraft({ attrBeneficiaryPartyId: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">تلقائي من الملف / المودع</option>
                   {parties.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.fullName}
@@ -351,9 +384,13 @@ export const StatementsPage: React.FC<StatementsPageProps> = ({
                   onChange={(e) => onUpdateDraft({ attrKind: e.target.value as SdcDepositKind })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
-                  <option value="contract_deposit">وديعة عقد</option>
-                  <option value="arrhes">عربون</option>
-                  <option value="loan_deposit">وديعة قرض</option>
+                  {Object.entries(SDC_DEPOSIT_KIND_LABELS)
+                    .filter(([k]) => k !== 'sequestre')
+                    .map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
                 </select>
               </label>
               <div className="flex gap-2">

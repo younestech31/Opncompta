@@ -234,9 +234,17 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 data.chequeDeadlines.map((c) => (
                   <div key={c.instrumentId} className="p-4 flex items-start justify-between gap-3 text-xs">
                     <div className="space-y-1">
-                      <div className="font-medium text-slate-900">
-                        <span className="font-mono-num font-semibold">{c.accountCode}</span> · صك{' '}
-                        <span className="font-mono-num">{c.instrumentNumber}</span> · {c.drawerName}
+                      <div className="font-medium text-slate-900 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded font-mono-num text-[10px] text-white ${
+                            c.accountCode === 'SDC' ? 'bg-teal-800' : 'bg-indigo-900'
+                          }`}
+                        >
+                          {c.accountCode}
+                        </span>
+                        <span>
+                          صك <span className="font-mono-num">{c.instrumentNumber}</span> · {c.drawerName}
+                        </span>
                       </div>
                       <div className="text-slate-600">
                         {INSTRUMENT_STATUS_LABELS[c.status] ?? c.status} · أجل التقديم:{' '}
@@ -305,23 +313,34 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   <div className="p-4 text-xs text-slate-500">لا توجد تنبيهات آجال ملفات أو فجوات في دفاتر الصكوك.</div>
                 ) : (
                   <>
-                    {data.dossierAlerts.map((a, i) => (
-                      <div key={i} className="p-4 flex items-center justify-between gap-3 text-xs">
-                        <div>
-                          <span className="font-mono-num font-semibold text-slate-900 ml-2">{a.dossierNumber}</span>
-                          <span className={a.severity === 'danger' ? 'text-red-700 font-medium' : 'text-amber-800'}>
-                            {a.messageAr}
-                          </span>
+                    {data.dossierAlerts.map((a, i) => {
+                      const isSdcAlert =
+                        a.kind === 'DORMANT_SDC_DEPOSIT' || a.kind.startsWith('ART256_');
+                      return (
+                        <div key={i} className="p-4 flex items-center justify-between gap-3 text-xs">
+                          <div className="space-y-0.5">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded font-mono-num text-[10px] text-white ml-2 ${
+                                isSdcAlert ? 'bg-teal-800' : 'bg-indigo-900'
+                              }`}
+                            >
+                              {isSdcAlert ? 'SDC' : 'OPN'}
+                            </span>
+                            <span className="font-mono-num font-semibold text-slate-900 ml-2">{a.dossierNumber}</span>
+                            <span className={a.severity === 'danger' ? 'text-red-700 font-medium' : 'text-amber-800'}>
+                              {a.messageAr}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onNavigateSharedTab('dossiers')}
+                            className="text-slate-700 hover:underline shrink-0"
+                          >
+                            عرض الملف
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onNavigateSharedTab('dossiers')}
-                          className="text-slate-700 hover:underline shrink-0"
-                        >
-                          عرض الملف
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                     {data.stubGaps.map((g) => (
                       <div key={g.bookId} className="p-4 text-xs text-red-700">
                         فجوة في ترقيم جذور دفتر <span className="font-semibold">{g.bookLabel}</span> ({g.accountCode}): أرقام
@@ -344,6 +363,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const accountNo = isSdc ? sdcAccountNumber : opnAccountNumber;
   const scopedDeadlines = data.chequeDeadlines.filter((c) => c.accountCode === scope);
   const scopedStubGaps = data.stubGaps.filter((g) => g.accountCode === scope);
+  const sdcDossierAlerts = data.dossierAlerts.filter(
+    (a) => a.kind === 'DORMANT_SDC_DEPOSIT' || a.kind.startsWith('ART256_')
+  );
+  const opnDossierAlerts = data.dossierAlerts.filter(
+    (a) => a.kind === 'REGISTRATION_DEADLINE' || a.kind === 'PUBLICITY_ALERT'
+  );
   const primaryBtnCls = isSdc
     ? 'bg-teal-800 hover:bg-teal-900 text-white'
     : 'bg-indigo-900 hover:bg-indigo-950 text-white';
@@ -477,36 +502,80 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
         <div className="space-y-5">
           {isSdc ? (
-            <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900">بنود SDC غير المنسوبة لملف (Non attribués)</h3>
-                <button
-                  type="button"
-                  onClick={() => onNavigateAccountTab('statements')}
-                  className="text-xs font-medium text-teal-800 hover:underline shrink-0"
-                >
-                  تخصيص في كشف SDC
-                </button>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {data.unallocatedSdcItems.length === 0 ? (
-                  <div className="p-4 text-xs text-slate-500">جميع دائنات كشف SDC منسوبة لودائعها.</div>
-                ) : (
-                  data.unallocatedSdcItems.map((u) => (
-                    <div key={u.id} className="p-4 flex items-center justify-between gap-3 text-xs">
-                      <div>
-                        <div className="font-medium text-slate-900">{u.label}</div>
-                        <div className="text-slate-500 mt-0.5">
-                          المرجع: <span className="font-mono-num">{u.bankReference}</span> · التاريخ:{' '}
-                          <span className="font-mono-num">{u.lineDate}</span>
+            <>
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">بنود SDC غير المنسوبة لملف (Non attribués)</h3>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateAccountTab('statements')}
+                    className="text-xs font-medium text-teal-800 hover:underline shrink-0"
+                  >
+                    تخصيص في كشف SDC
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {data.unallocatedSdcItems.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500">جميع دائنات كشف SDC منسوبة لودائعها.</div>
+                  ) : (
+                    data.unallocatedSdcItems.map((u) => (
+                      <div key={u.id} className="p-4 flex items-center justify-between gap-3 text-xs">
+                        <div>
+                          <div className="font-medium text-slate-900">{u.label}</div>
+                          <div className="text-slate-500 mt-0.5">
+                            المرجع: <span className="font-mono-num">{u.bankReference}</span> · التاريخ:{' '}
+                            <span className="font-mono-num">{u.lineDate}</span>
+                          </div>
                         </div>
+                        <span className="font-mono-num font-bold text-amber-800">{formatDzd(u.amountCentimes)}</span>
                       </div>
-                      <span className="font-mono-num font-bold text-amber-800">{formatDzd(u.amountCentimes)}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </section>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              <section className="bg-white border border-teal-200 rounded-xl overflow-hidden">
+                <div className="px-4 sm:px-5 py-3.5 border-b border-teal-200 flex flex-wrap items-center justify-between gap-2 bg-teal-50/40">
+                  <div className="flex items-center gap-2">
+                    <FileWarning className="w-4 h-4 text-teal-800 shrink-0" />
+                    <h3 className="text-sm font-bold text-teal-950">آجال المادة 256 والودائع النائمة (SDC)</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateAccountTab('instruments')}
+                    className="text-xs font-medium text-teal-800 hover:underline shrink-0"
+                  >
+                    فتح تسوية SDC
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {sdcDossierAlerts.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500">لا توجد تنبيهات مادة 256 أو ودائع نائمة حالياً.</div>
+                  ) : (
+                    sdcDossierAlerts.map((a, i) => (
+                      <div key={i} className="p-4 flex items-center justify-between gap-3 text-xs">
+                        <div>
+                          <span className="inline-block px-1.5 py-0.5 rounded bg-teal-800 text-white font-mono-num text-[10px] ml-2">
+                            SDC
+                          </span>
+                          <span className="font-mono-num font-semibold text-slate-900 ml-2">{a.dossierNumber}</span>
+                          <span className={a.severity === 'danger' ? 'text-red-700 font-medium' : 'text-amber-800'}>
+                            {a.messageAr}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateAccountTab('instruments')}
+                          className="text-teal-800 hover:underline shrink-0"
+                        >
+                          معالجة
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            </>
           ) : (
             <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 flex items-center gap-2">
@@ -514,12 +583,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 <h3 className="text-sm font-bold text-slate-900">تنبيهات التسجيل والإشهار (OPN)</h3>
               </div>
               <div className="divide-y divide-slate-100">
-                {data.dossierAlerts.length === 0 ? (
+                {opnDossierAlerts.length === 0 ? (
                   <div className="p-4 text-xs text-slate-500">لا توجد تنبيهات تسجيل أو إشهار متأخرة.</div>
                 ) : (
-                  data.dossierAlerts.map((a, i) => (
+                  opnDossierAlerts.map((a, i) => (
                     <div key={i} className="p-4 flex items-center justify-between gap-3 text-xs">
                       <div>
+                        <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-900 text-white font-mono-num text-[10px] ml-2">
+                          OPN
+                        </span>
                         <span className="font-mono-num font-semibold text-slate-900 ml-2">{a.dossierNumber}</span>
                         <span className={a.severity === 'danger' ? 'text-red-700 font-medium' : 'text-amber-800'}>
                           {a.messageAr}

@@ -1,23 +1,30 @@
 import { AccountCode } from '../../domain/errors';
 import { InstrumentKind, OpnIntakeTarget, OpnOutgoingRole } from '../../domain/instruments';
 import { ReceiptStatus } from '../../domain/receipt';
-import { SdcDepositKind } from '../../domain/sdcSettlement';
+import { SdcDepositKind, SdcExemptionBasis } from '../../domain/sdcSettlement';
 import { TaxProfile } from '../../domain/tariffs';
 import { ACCOUNT_TAB_IDS, AccountTabId, SHARED_TAB_IDS, SharedTabId } from '../types';
 
 export const LEDGER_WORKSPACE_STORAGE_KEY = 'opncompta.ui.ledger_workspace.v1';
 
-export type SdcIncomingKind = 'bank_cheque' | 'personal_cheque' | 'transfer';
+export type SdcIncomingKind = InstrumentKind;
 
 export interface SdcReceiptDraft {
   kind: SdcIncomingKind;
   sdcDepositKind: string;
   dossierId: string;
   partyId: string;
+  beneficiaryPartyId: string;
   instrumentNumber: string;
+  externalRef: string;
   amountDzd: string;
   issueDate: string;
   isMixed: boolean;
+  overrideReason: string;
+  contractSignedAt: string;
+  taxRequestFiledAt: string;
+  taxRequestReceiptRef: string;
+  subscribedAt: string;
   slipNumber: string;
   selectedForSlip: number[];
 }
@@ -28,9 +35,11 @@ export interface OpnReceiptDraft {
   dossierId: string;
   partyId: string;
   instrumentNumber: string;
+  externalRef: string;
   amountDzd: string;
   issueDate: string;
   isMixed: boolean;
+  overrideReason: string;
   slipNumber: string;
   selectedForSlip: number[];
   recNumber: string;
@@ -44,7 +53,9 @@ export interface OpnReceiptDraft {
   recPaidCash: boolean;
   recIsArt6: boolean;
   refundDossierId: string;
+  refundPaymentMethod: 'cheque' | 'transfer';
   refundBookId: string;
+  refundExternalRef: string;
   refundPayee: string;
   refundAmountDzd: string;
   refundDocRef: string;
@@ -57,11 +68,24 @@ export interface SdcInstrumentsDraft {
   taxIssuedDate: string;
   hasDebt: boolean;
   debtDzd: string;
+  filingDate: string;
+  filingRef: string;
+  contractSignedAt: string;
+  exemptionBasis: SdcExemptionBasis;
+  exemptionDocRef: string;
+  exemptionDocDate: string;
+  companyRcRef: string;
+  companyRcDate: string;
+  subscribedAt: string;
+  paymentMethod: 'cheque' | 'transfer';
   settleBookId: string;
+  transferRef: string;
 }
 
 export interface OpnInstrumentsDraft {
+  opnPaymentMethod: 'cheque' | 'transfer';
   opnBookId: string;
+  opnExternalRef: string;
   opnRole: OpnOutgoingRole;
   opnDossierId: string;
   opnPayee: string;
@@ -81,6 +105,7 @@ export interface SdcStatementDraft extends AccountStatementDraft {
   attrUnallocId: number | null;
   attrDossierId: string;
   attrPartyId: string;
+  attrBeneficiaryPartyId: string;
   attrKind: SdcDepositKind;
 }
 
@@ -144,13 +169,20 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
       SDC: {
         receipts: {
           kind: 'bank_cheque',
-          sdcDepositKind: 'contract_deposit',
+          sdcDepositKind: 'price_fifth',
           dossierId: '',
           partyId: '',
+          beneficiaryPartyId: '',
           instrumentNumber: '',
+          externalRef: '',
           amountDzd: '',
           issueDate: todayIso,
           isMixed: false,
+          overrideReason: '',
+          contractSignedAt: '',
+          taxRequestFiledAt: '',
+          taxRequestReceiptRef: '',
+          subscribedAt: '',
           slipNumber: '',
           selectedForSlip: [],
         },
@@ -161,7 +193,18 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
           taxIssuedDate: '',
           hasDebt: true,
           debtDzd: '',
+          filingDate: todayIso,
+          filingRef: '',
+          contractSignedAt: '',
+          exemptionBasis: 'SUBSIDIZED_HOUSING',
+          exemptionDocRef: '',
+          exemptionDocDate: todayIso,
+          companyRcRef: '',
+          companyRcDate: todayIso,
+          subscribedAt: '',
+          paymentMethod: 'cheque',
           settleBookId: '',
+          transferRef: '',
         },
         statements: {
           periodMonth: '',
@@ -172,6 +215,7 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
           attrUnallocId: null,
           attrDossierId: '',
           attrPartyId: '',
+          attrBeneficiaryPartyId: '',
           attrKind: 'contract_deposit',
         },
         journal: {
@@ -185,9 +229,11 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
           dossierId: '',
           partyId: '',
           instrumentNumber: '',
+          externalRef: '',
           amountDzd: '',
           issueDate: todayIso,
           isMixed: false,
+          overrideReason: '',
           slipNumber: '',
           selectedForSlip: [],
           recNumber: '',
@@ -201,13 +247,17 @@ export function createInitialLedgerWorkspaceState(todayIso = new Date().toISOStr
           recPaidCash: false,
           recIsArt6: false,
           refundDossierId: '',
+          refundPaymentMethod: 'cheque',
           refundBookId: '',
+          refundExternalRef: '',
           refundPayee: '',
           refundAmountDzd: '',
           refundDocRef: '',
         },
         instruments: {
+          opnPaymentMethod: 'cheque',
           opnBookId: '',
+          opnExternalRef: '',
           opnRole: 'REGISTRATION_TAX',
           opnDossierId: '',
           opnPayee: '',

@@ -5,18 +5,23 @@ import {
   DossierDeadlineAlert,
   DossierStatus,
   DossierType,
+  evaluateArt256DepositMilestones,
   evaluateDossierDeadlines,
   PartyInput,
   validatePartyInput,
 } from '../../domain/dossiers';
 import { AccountCode, DomainComplianceError } from '../../domain/errors';
 import {
+  AmountLayerBadge,
   ChequeDeadlineInfo,
   computeChequePresentationDeadline,
   formatOpnIntakeNote,
+  getInstrumentAmountLayerInfo,
+  IncomingWarning,
   InstrumentDirection,
   InstrumentKind,
   InstrumentStatus,
+  isDirectStatementKind,
   OpnIntakeTarget,
   OpnOutgoingRole,
   OriginZone,
@@ -41,6 +46,8 @@ import {
   computeSdcSettlement,
   validateTaxClearanceDoc,
   SdcDepositKind,
+  SdcExemptionBasis,
+  SdcSettlementBasis,
   SdcSettlementComputation,
   TaxClearanceDocInput,
 } from '../../domain/sdcSettlement';
@@ -575,8 +582,8 @@ export class NotaryService {
       },
       () => {
         const res = this.db.run(
-          `INSERT INTO parties (party_type, is_resident, full_name, birth_date, address, nin, passport_or_foreign_id, rc_number, nif, beneficial_owner_name, beneficial_owner_declared_at, id_doc_ref)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO parties (party_type, is_resident, full_name, birth_date, address, nin, passport_or_foreign_id, rc_number, nif, promoter_reg_number, beneficial_owner_name, beneficial_owner_declared_at, id_doc_ref)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             input.partyType,
             input.isResident ? 1 : 0,
@@ -587,6 +594,7 @@ export class NotaryService {
             input.passportOrForeignId?.trim() || null,
             input.rcNumber?.trim() || null,
             input.nif?.trim() || null,
+            input.promoterRegNumber?.trim() || null,
             input.beneficialOwnerName?.trim() || null,
             input.beneficialOwnerDeclaredAt?.trim() || null,
             input.idDocRef?.trim() || null,
@@ -609,6 +617,7 @@ export class NotaryService {
       passportOrForeignId: r.passport_or_foreign_id ? String(r.passport_or_foreign_id) : null,
       rcNumber: r.rc_number ? String(r.rc_number) : null,
       nif: r.nif ? String(r.nif) : null,
+      promoterRegNumber: r.promoter_reg_number ? String(r.promoter_reg_number) : null,
       beneficialOwnerName: r.beneficial_owner_name ? String(r.beneficial_owner_name) : null,
       beneficialOwnerDeclaredAt: r.beneficial_owner_declared_at ? String(r.beneficial_owner_declared_at) : null,
       idDocRef: r.id_doc_ref ? String(r.id_doc_ref) : null,
@@ -691,6 +700,7 @@ export class NotaryService {
     publishedAt: string | null;
     closedAt: string | null;
     operatorName: string;
+    parties: Array<{ partyId: number; fullName: string; role: string }>;
     releaseConditions: Array<{ id: number; conditionType: string; description: string; isMet: boolean; evidenceDocRef: string | null }>;
   }> {
     const rows = this.db.all<Record<string, unknown>>(`SELECT * FROM dossiers ORDER BY id DESC`);
@@ -704,6 +714,20 @@ export class NotaryService {
           description: String(c.description),
           isMet: Number(c.is_met) === 1,
           evidenceDocRef: c.evidence_doc_ref ? String(c.evidence_doc_ref) : null,
+        }));
+      const parties = this.db
+        .all<Record<string, unknown>>(
+          `SELECT dp.party_id, dp.role, p.full_name
+           FROM dossier_parties dp
+           JOIN parties p ON p.id = dp.party_id
+           WHERE dp.dossier_id = ?
+           ORDER BY dp.rowid`,
+          [dossierId]
+        )
+        .map((dp) => ({
+          partyId: Number(dp.party_id),
+          fullName: String(dp.full_name),
+          role: String(dp.role),
         }));
       return {
         id: dossierId,
@@ -723,6 +747,7 @@ export class NotaryService {
         publishedAt: r.published_at ? String(r.published_at) : null,
         closedAt: r.closed_at ? String(r.closed_at) : null,
         operatorName: String(r.operator_name),
+        parties,
         releaseConditions: conditions,
       };
     });
@@ -753,34 +778,40 @@ export class NotaryService {
     );
   }
 
-  /** The legacy deposit status is set on issuance; it is not proof of payment. */
+  /** Payment is confirmed only when active outgoing instruments for all positive settlement roles are cleared against SDC statement debit lines. */
   private areSettlementChequesConfirmed(depositId: number): boolean {
-    const settlement = this.db.get<{ tax_cheque_id: number | null; refund_cheque_id: number | null;
-      tax_debt_paid_centimes: number; client_refund_centimes: number }>(
-      `SELECT tax_cheque_id, refund_cheque_id, tax_debt_paid_centimes, client_refund_centimes
-       FROM sdc_settlements WHERE deposit_id = ?`, [depositId]
+    const settlement = this.db.get<{
+      tax_debt_paid_centimes: number;
+      client_refund_centimes: number;
+    }>(
+      `SELECT tax_debt_paid_centimes, client_refund_centimes
+       FROM sdc_settlements WHERE deposit_id = ? ORDER BY id DESC LIMIT 1`,
+      [depositId]
     );
     if (!settlement) return false;
     const checks = [
-      { id: settlement.tax_cheque_id, amount: settlement.tax_debt_paid_centimes, role: 'TAX_DEBT' },
-      { id: settlement.refund_cheque_id, amount: settlement.client_refund_centimes, role: 'CLIENT_REFUND' },
+      { amount: settlement.tax_debt_paid_centimes, role: 'TAX_DEBT' },
+      { amount: settlement.client_refund_centimes, role: 'CLIENT_REFUND' },
     ];
-    if (checks.some((c) => !Number.isSafeInteger(c.amount) || c.amount < 0 ||
-      (c.amount === 0 ? c.id !== null : c.id === null))) return false;
     const active = checks.filter((c) => c.amount > 0);
-    if (active.length === 0 || new Set(active.map((c) => c.id)).size !== active.length) return false;
-    return active.every((c) => Boolean(this.db.get(
-      `SELECT i.id FROM instruments i
-       JOIN journal_entries j ON j.id = i.posted_entry_id AND j.instrument_id = i.id
-         AND j.account_code = i.account_code AND j.amount_centimes = i.amount_centimes
-       WHERE i.id = ? AND i.sdc_deposit_id = ? AND i.account_code = 'SDC'
-         AND i.sdc_role = ? AND i.amount_centimes = ?
-         AND i.direction = 'out' AND i.status = 'cleared' AND i.clearance_date IS NOT NULL
-         AND EXISTS (SELECT 1 FROM treasury_statement_lines l
-           WHERE l.account_code = i.account_code AND l.direction = 'debit'
-             AND l.amount_centimes = i.amount_centimes AND l.line_date = i.clearance_date
-             AND l.matched_journal_entry_id = i.posted_entry_id)`, [c.id, depositId, c.role, c.amount]
-    )));
+    if (active.length === 0) return false;
+    return active.every((c) => {
+      const activeInst = this.db.get<{ id: number }>(
+        `SELECT i.id FROM instruments i
+         JOIN journal_entries j ON j.id = i.posted_entry_id AND j.instrument_id = i.id
+           AND j.account_code = i.account_code AND j.amount_centimes = i.amount_centimes
+         WHERE i.sdc_deposit_id = ? AND i.account_code = 'SDC'
+           AND i.sdc_role = ? AND i.amount_centimes = ?
+           AND i.direction = 'out' AND i.status = 'cleared' AND i.clearance_date IS NOT NULL
+           AND EXISTS (SELECT 1 FROM treasury_statement_lines l
+             WHERE l.account_code = i.account_code AND l.direction = 'debit'
+               AND l.amount_centimes = i.amount_centimes AND l.line_date = i.clearance_date
+               AND l.matched_journal_entry_id = i.posted_entry_id)
+         ORDER BY i.id DESC LIMIT 1`,
+        [depositId, c.role, c.amount]
+      );
+      return Boolean(activeInst);
+    });
   }
 
   public updateDossierMilestones(params: {
@@ -834,15 +865,39 @@ export class NotaryService {
     );
   }
 
+  private resolveDefaultBeneficiaryPartyId(
+    dossierId: number | null | undefined,
+    depositKind: SdcDepositKind,
+    payerPartyId: number
+  ): number {
+    if (!dossierId) return payerPartyId;
+    const targetRole =
+      depositKind === 'company_capital'
+        ? 'manager'
+        : depositKind === 'vefa_installment'
+        ? 'promoter'
+        : depositKind === 'price_fifth' || depositKind === 'contract_deposit'
+        ? 'seller'
+        : null;
+    if (!targetRole) return payerPartyId;
+    const matched = this.db.get<{ party_id: number }>(
+      `SELECT party_id FROM dossier_parties WHERE dossier_id = ? AND role = ? ORDER BY rowid ASC LIMIT 1`,
+      [dossierId, targetRole]
+    );
+    return matched?.party_id ?? payerPartyId;
+  }
+
   public recordIncomingInstrument(params: {
     accountCode: AccountCode;
     kind: InstrumentKind;
     dossierId?: number | null;
     partyId: number;
-    sdcDepositKind?: string;
+    beneficiaryPartyId?: number | null;
+    sdcDepositKind?: SdcDepositKind | string;
     opnIntakeTarget?: OpnIntakeTarget;
     opnReceiptRef?: string | null;
     instrumentNumber: string;
+    externalRef?: string | null;
     drawerBank?: string | null;
     drawerName: string;
     payeeName: string;
@@ -853,48 +908,82 @@ export class NotaryService {
     isForeignCurrency?: boolean;
     isEndorsedToThirdParty?: boolean;
     markInHandImmediately?: boolean;
+    overrideReason?: string | null;
+    contractSignedAt?: string | null;
+    taxRequestFiledAt?: string | null;
+    taxRequestReceiptRef?: string | null;
+    exemptionBasis?: SdcExemptionBasis | null;
+    exemptionDocRef?: string | null;
+    exemptionDocDate?: string | null;
+    companyRcRef?: string | null;
+    companyRcDate?: string | null;
+    subscribedAt?: string | null;
     operatorName: string;
-  }): { instrumentId: number; sdcDepositId: number | null } {
+  }): { instrumentId: number; sdcDepositId: number | null; warnings: IncomingWarning[] } {
     const tariff = this.getTariffVersion();
     const dossier = params.dossierId
-      ? this.db.get<{ dossier_type: DossierType }>(`SELECT dossier_type FROM dossiers WHERE id = ?`, [params.dossierId])
+      ? this.db.get<{ dossier_type: DossierType; signed_at: string | null }>(
+          `SELECT dossier_type, signed_at FROM dossiers WHERE id = ?`,
+          [params.dossierId]
+        )
       : undefined;
 
-    return runGuardedMutation(
+    const effectiveDepositKind =
+      params.sdcDepositKind ?? (dossier?.dossier_type === 'vente_ancien' ? 'price_fifth' : 'contract_deposit');
+    let recordedWarnings: IncomingWarning[] = [];
+
+    const result = runGuardedMutation(
       this.db,
       { operatorName: params.operatorName, accountCode: params.accountCode, dossierId: params.dossierId ?? null, action: 'RECORD_INCOMING_INSTRUMENT' },
       () => {
         if (!params.instrumentNumber.trim() || !params.drawerName.trim() || !params.payeeName.trim() || !isCalendarDate(params.issueDate)) {
           throw new DomainComplianceError('ERR_INCOMING_INSTRUMENT_INCOMPLETE', params.accountCode, params.dossierId ?? null, {}, 'رقم وسيلة الدفع والدافع والمستفيد وتاريخ الإصدار الصحيح إلزامية.');
         }
+        if (isDirectStatementKind(params.kind) && !params.externalRef?.trim()) {
+          throw new DomainComplianceError(
+            'ERR_DIRECT_INSTRUMENT_REQUIRES_EXTERNAL_REF',
+            params.accountCode,
+            params.dossierId ?? null,
+            { kind: params.kind },
+            'التحويل البنكي والدفع الإلكتروني يتطلبان المرجع البنكي أو رقم التفويض (Réf. externe).'
+          );
+        }
         assertDualAccountsAndBooksReady(
           this.getTreasuryAccounts(),
           this.getChequeBooks().map((b) => b.accountCode)
         );
-        validateIncomingInstrument({
+        if (params.accountCode === 'SDC') {
+          assertSdcDepositKindAllowedInV1(effectiveDepositKind);
+        }
+        const validation = validateIncomingInstrument({
           accountCode: params.accountCode,
           kind: params.kind,
           dossierId: params.dossierId ?? null,
           dossierType: dossier?.dossier_type ?? null,
+          sdcDepositKind: params.accountCode === 'SDC' ? effectiveDepositKind : null,
           amountCentimes: params.amountCentimes,
           isMixedDepositAndFee: params.isMixedDepositAndFee,
           isForeignCurrency: params.isForeignCurrency,
           isEndorsedToThirdParty: params.isEndorsedToThirdParty,
           cashCeilingCentimes: tariff.cashCeilingCentimes,
+          overrideReason: params.overrideReason,
         });
-        if (params.accountCode === 'SDC') {
-          assertSdcDepositKindAllowedInV1(params.sdcDepositKind ?? 'contract_deposit');
-        }
+        recordedWarnings = validation.warnings;
       },
       () => {
         const internalRef = `${params.accountCode}-IN-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-        const initialStatus: InstrumentStatus = params.markInHandImmediately ? 'in_hand' : 'recorded';
+        const directStatement = isDirectStatementKind(params.kind);
+        const initialStatus: InstrumentStatus = directStatement
+          ? 'recorded'
+          : params.markInHandImmediately
+          ? 'in_hand'
+          : 'recorded';
         const res = this.db.run(
           `INSERT INTO instruments (
             internal_ref, account_code, direction, kind, dossier_id, party_id,
-            instrument_number, drawer_bank, drawer_name, payee_name, origin_zone,
+            instrument_number, external_ref, drawer_bank, drawer_name, payee_name, origin_zone,
             amount_centimes, issue_date, receipt_date, status, operator_name
-          ) VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             internalRef,
             params.accountCode,
@@ -902,13 +991,14 @@ export class NotaryService {
             params.dossierId ?? null,
             params.partyId,
             params.instrumentNumber.trim(),
+            params.externalRef?.trim() || null,
             params.drawerBank?.trim() || null,
             params.drawerName.trim(),
             params.payeeName.trim(),
             params.originZone ?? 'DZ',
             params.amountCentimes,
             params.issueDate,
-            params.markInHandImmediately ? params.issueDate : null,
+            !directStatement && params.markInHandImmediately ? params.issueDate : null,
             initialStatus,
             params.operatorName,
           ]
@@ -917,11 +1007,34 @@ export class NotaryService {
         const initialActionNote =
           params.accountCode === 'OPN'
             ? formatOpnIntakeNote(params.opnIntakeTarget ?? 'OPN_TAX_PROVISIONS', params.opnReceiptRef)
+            : directStatement
+            ? 'تبليغ تحويل / دفع إلكتروني وارد في انتظار سطر الكشف'
             : 'تسجيل وسيلة دفع واردة';
         this.db.run(
           `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, ?, ?, ?)`,
           [instrumentId, initialStatus, initialActionNote, params.operatorName]
         );
+
+        if (recordedWarnings.length > 0 && params.overrideReason?.trim()) {
+          for (const warn of recordedWarnings) {
+            this.db.run(
+              `INSERT INTO compliance_attempts (event_type, rule_code, account_code, dossier_id, details_json, operator_name)
+               VALUES ('RULE_WARNING_OVERRIDDEN', ?, ?, ?, ?, ?)`,
+              [
+                warn.ruleCode,
+                params.accountCode,
+                params.dossierId ?? null,
+                JSON.stringify({
+                  instrumentId,
+                  amountCentimes: params.amountCentimes,
+                  overrideReason: params.overrideReason.trim(),
+                  message: warn.messageAr,
+                }),
+                params.operatorName,
+              ]
+            );
+          }
+        }
 
         let sdcDepositId: number | null = null;
         if (params.accountCode === 'SDC') {
@@ -931,22 +1044,145 @@ export class NotaryService {
                 [params.dossierId]
               )?.cnt ?? 0
             : 0;
+          const depositKindTyped = effectiveDepositKind as SdcDepositKind;
+          const beneficiaryId =
+            params.beneficiaryPartyId ??
+            this.resolveDefaultBeneficiaryPartyId(params.dossierId, depositKindTyped, params.partyId);
+          const dbExemptionBasis =
+            params.exemptionBasis && params.exemptionBasis !== 'NONE' ? params.exemptionBasis : null;
           const depRes = this.db.run(
-            `INSERT INTO sdc_deposits (dossier_id, party_id, deposit_kind, incoming_instrument_id, amount_centimes, status, release_condition_met, operator_name)
-             VALUES (?, ?, ?, ?, ?, 'pending_clearance', ?, ?)`,
+            `INSERT INTO sdc_deposits (
+               dossier_id, party_id, payer_party_id, beneficiary_party_id,
+               deposit_kind, incoming_instrument_id, amount_centimes, status, release_condition_met,
+               contract_signed_at, tax_request_filed_at, tax_request_receipt_ref,
+               exemption_basis, exemption_doc_ref, exemption_doc_date,
+               company_rc_ref, company_rc_date, subscribed_at, operator_name
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_clearance', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               params.dossierId ?? null,
               params.partyId,
-              params.sdcDepositKind ?? 'contract_deposit',
+              params.partyId,
+              beneficiaryId,
+              depositKindTyped,
               instrumentId,
               params.amountCentimes,
               unmet === 0 ? 1 : 0,
+              params.contractSignedAt ?? dossier?.signed_at ?? null,
+              params.taxRequestFiledAt ?? null,
+              params.taxRequestReceiptRef?.trim() || null,
+              dbExemptionBasis,
+              params.exemptionDocRef?.trim() || null,
+              params.exemptionDocDate ?? null,
+              params.companyRcRef?.trim() || null,
+              params.companyRcDate ?? null,
+              params.subscribedAt ?? null,
               params.operatorName,
             ]
           );
           sdcDepositId = depRes.lastInsertRowid;
         }
-        return { instrumentId, sdcDepositId };
+        return { instrumentId, sdcDepositId, warnings: recordedWarnings };
+      }
+    );
+
+    return result;
+  }
+
+  public recordSdcTaxRequestFiling(params: {
+    depositId: number;
+    taxRequestFiledAt: string;
+    taxRequestReceiptRef: string;
+    contractSignedAt?: string | null;
+    operatorName: string;
+  }): void {
+    const dep = this.db.get<Record<string, unknown>>(`SELECT * FROM sdc_deposits WHERE id = ?`, [params.depositId]);
+    runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: dep?.dossier_id ? Number(dep.dossier_id) : null, action: 'RECORD_ART256_FILING' },
+      () => {
+        if (!dep) throw new DomainComplianceError('ERR_DEPOSIT_NOT_FOUND', 'SDC', null, { depositId: params.depositId }, 'الوديعة غير موجودة.');
+        if (!isCalendarDate(params.taxRequestFiledAt) || !params.taxRequestReceiptRef.trim()) {
+          throw new DomainComplianceError('ERR_TAX_FILING_INCOMPLETE', 'SDC', null, {}, 'تاريخ إيداع طلب م.256 ورقم الوصل إلزاميان.');
+        }
+        if (params.contractSignedAt && !isCalendarDate(params.contractSignedAt)) {
+          throw new DomainComplianceError('ERR_INVALID_DATE', 'SDC', null, {}, 'تاريخ إبرام العقد غير صالح.');
+        }
+      },
+      () => {
+        this.db.run(
+          `UPDATE sdc_deposits
+           SET tax_request_filed_at = ?, tax_request_receipt_ref = ?,
+               contract_signed_at = COALESCE(?, contract_signed_at)
+           WHERE id = ?`,
+          [params.taxRequestFiledAt, params.taxRequestReceiptRef.trim(), params.contractSignedAt ?? null, params.depositId]
+        );
+      }
+    );
+  }
+
+  public recordSdcExemption(params: {
+    depositId: number;
+    exemptionBasis: SdcExemptionBasis;
+    exemptionDocRef: string;
+    exemptionDocDate: string;
+    operatorName: string;
+  }): void {
+    const dep = this.db.get<Record<string, unknown>>(`SELECT * FROM sdc_deposits WHERE id = ?`, [params.depositId]);
+    runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: dep?.dossier_id ? Number(dep.dossier_id) : null, action: 'RECORD_ART257_EXEMPTION' },
+      () => {
+        if (!dep) throw new DomainComplianceError('ERR_DEPOSIT_NOT_FOUND', 'SDC', null, { depositId: params.depositId }, 'الوديعة غير موجودة.');
+        if (params.exemptionBasis === 'NONE' || !params.exemptionDocRef.trim() || !isCalendarDate(params.exemptionDocDate)) {
+          throw new DomainComplianceError('ERR_SDC_EXEMPTION_DOC_INCOMPLETE', 'SDC', null, {}, 'أساس الإعفاء ومرجع الوثيقة وتاريخها الصحيح إلزامية (المادة 257).');
+        }
+      },
+      () => {
+        this.db.run(
+          `UPDATE sdc_deposits SET exemption_basis = ?, exemption_doc_ref = ?, exemption_doc_date = ? WHERE id = ?`,
+          [params.exemptionBasis, params.exemptionDocRef.trim(), params.exemptionDocDate, params.depositId]
+        );
+      }
+    );
+  }
+
+  public recordSdcCompanyCapitalMilestone(params: {
+    depositId: number;
+    companyRcRef?: string | null;
+    companyRcDate?: string | null;
+    subscribedAt?: string | null;
+    operatorName: string;
+  }): void {
+    const dep = this.db.get<Record<string, unknown>>(`SELECT * FROM sdc_deposits WHERE id = ?`, [params.depositId]);
+    runGuardedMutation(
+      this.db,
+      { operatorName: params.operatorName, accountCode: 'SDC', dossierId: dep?.dossier_id ? Number(dep.dossier_id) : null, action: 'RECORD_COMPANY_CAPITAL_MILESTONE' },
+      () => {
+        if (!dep) throw new DomainComplianceError('ERR_DEPOSIT_NOT_FOUND', 'SDC', null, { depositId: params.depositId }, 'الوديعة غير موجودة.');
+        if (dep.deposit_kind !== 'company_capital') {
+          throw new DomainComplianceError('ERR_NOT_COMPANY_CAPITAL_DEPOSIT', 'SDC', null, {}, 'هذا الإجراء خاص بوديعة رأس مال شركة (ش.ذ.م.م).');
+        }
+        if (params.companyRcDate && !isCalendarDate(params.companyRcDate)) {
+          throw new DomainComplianceError('ERR_INVALID_DATE', 'SDC', null, {}, 'تاريخ السجل التجاري غير صالح.');
+        }
+        if (params.subscribedAt && !isCalendarDate(params.subscribedAt)) {
+          throw new DomainComplianceError('ERR_INVALID_DATE', 'SDC', null, {}, 'تاريخ الاكتتاب غير صالح.');
+        }
+      },
+      () => {
+        this.db.run(
+          `UPDATE sdc_deposits
+           SET company_rc_ref = COALESCE(?, company_rc_ref),
+               company_rc_date = COALESCE(?, company_rc_date),
+               subscribed_at = COALESCE(?, subscribed_at)
+           WHERE id = ?`,
+          [
+            params.companyRcRef?.trim() || null,
+            params.companyRcDate ?? null,
+            params.subscribedAt ?? null,
+            params.depositId,
+          ]
+        );
       }
     );
   }
@@ -967,30 +1203,31 @@ export class NotaryService {
           throw new DomainComplianceError('ERR_DEPOSIT_SLIP_INCOMPLETE', params.accountCode, null, {}, 'رقم قسيمة الإيداع وتاريخها الصحيح إلزاميان.');
         }
         if (params.instrumentIds.length === 0) {
-          throw new DomainComplianceError('ERR_EMPTY_DEPOSIT_SLIP', params.accountCode, null, {}, 'يجب اختيار صك واحد على الأقل لقسيمة الإيداع.');
+          throw new DomainComplianceError('ERR_EMPTY_DEPOSIT_SLIP', params.accountCode, null, {}, 'يجب اختيار صك أو وصل نقدي واحد على الأقل لقسيمة الإيداع.');
         }
         if (new Set(params.instrumentIds).size !== params.instrumentIds.length) {
-          throw new DomainComplianceError('ERR_DUPLICATE_INSTRUMENT_IN_SLIP', params.accountCode, null, {}, 'لا يمكن إدراج الصك نفسه مرتين في قسيمة واحدة.');
+          throw new DomainComplianceError('ERR_DUPLICATE_INSTRUMENT_IN_SLIP', params.accountCode, null, {}, 'لا يمكن إدراج الأداة نفسها مرتين في قسيمة واحدة.');
         }
         for (const id of params.instrumentIds) {
           const inst = this.db.get<Record<string, unknown>>(`SELECT * FROM instruments WHERE id = ?`, [id]);
-          if (!inst) throw new DomainComplianceError('ERR_INSTRUMENT_NOT_FOUND', params.accountCode, null, { id }, 'الصك غير موجود.');
+          if (!inst) throw new DomainComplianceError('ERR_INSTRUMENT_NOT_FOUND', params.accountCode, null, { id }, 'الأداة غير موجودة.');
           if (inst.account_code !== params.accountCode) {
             throw new DomainComplianceError(
               'ERR_DEPOSIT_SLIP_WRONG_ACCOUNT',
               params.accountCode,
               null,
               { instrumentAccount: inst.account_code, slipAccount: params.accountCode },
-              `ممنوع إيداع صك ${inst.account_code} بقسيمة حساب ${params.accountCode}.`
+              `ممنوع إيداع أداة ${inst.account_code} بقسيمة حساب ${params.accountCode}.`
             );
           }
           if (!isCalendarDate(String(inst.issue_date)) || params.depositedAt < String(inst.issue_date)) {
             throw new DomainComplianceError('ERR_DEPOSIT_BEFORE_ISSUE', params.accountCode, inst.dossier_id ? Number(inst.dossier_id) : null,
-              { instrumentId: id }, 'تاريخ الإيداع لا يمكن أن يسبق تاريخ إصدار الصك الصحيح.');
+              { instrumentId: id }, 'تاريخ الإيداع لا يمكن أن يسبق تاريخ إصدار الأداة الصحيح.');
           }
           validateInstrumentTransition({
             accountCode: params.accountCode,
             direction: 'in',
+            kind: inst.kind as InstrumentKind,
             fromStatus: inst.status as InstrumentStatus,
             toStatus: 'deposited',
             depositSlipId: 1,
@@ -1028,7 +1265,7 @@ export class NotaryService {
             dossierId: inst.dossier_id ? Number(inst.dossier_id) : null,
             instrumentId: id,
             documentRef: params.slipNumber.trim(),
-            description: `إيداع قيد التحصيل (${params.accountCode}) — صك ${inst.instrument_number}${receiptSuffix}`,
+            description: `إيداع قيد التحصيل (${params.accountCode}) — ${inst.instrument_number}${receiptSuffix}`,
             operatorName: params.operatorName,
           });
 
@@ -1050,6 +1287,7 @@ export class NotaryService {
     instrumentId: number;
     toStatus: 'in_hand' | 'clearing' | 'rejected' | 'cancelled' | 'opposed' | 'deposited';
     reason?: string;
+    actionDate?: string;
     operatorName: string;
   }): void {
     const inst = this.db.get<Record<string, unknown>>(`SELECT * FROM instruments WHERE id = ?`, [params.instrumentId]);
@@ -1062,10 +1300,11 @@ export class NotaryService {
         action: `INSTRUMENT_TO_${params.toStatus.toUpperCase()}`,
       },
       () => {
-        if (!inst) throw new DomainComplianceError('ERR_INSTRUMENT_NOT_FOUND', null, null, {}, 'الصك غير موجود.');
+        if (!inst) throw new DomainComplianceError('ERR_INSTRUMENT_NOT_FOUND', null, null, {}, 'الأداة غير موجودة.');
         validateInstrumentTransition({
           accountCode: inst.account_code as AccountCode,
           direction: inst.direction as InstrumentDirection,
+          kind: inst.kind as InstrumentKind,
           fromStatus: inst.status as InstrumentStatus,
           toStatus: params.toStatus,
           depositSlipId: inst.deposit_slip_id ? Number(inst.deposit_slip_id) : null,
@@ -1073,6 +1312,34 @@ export class NotaryService {
         });
       },
       () => {
+        const accountCode = inst!.account_code as AccountCode;
+        const direction = inst!.direction as InstrumentDirection;
+        const postedEntryId = inst!.posted_entry_id ? Number(inst!.posted_entry_id) : null;
+        const reversalDate =
+          params.actionDate && isCalendarDate(params.actionDate)
+            ? params.actionDate
+            : new Date().toISOString().slice(0, 10);
+
+        if ((params.toStatus === 'rejected' || params.toStatus === 'cancelled') && postedEntryId) {
+          const alreadyReversed = this.db.get<{ id: number }>(
+            `SELECT id FROM journal_entries WHERE reverses_entry_id = ?`,
+            [postedEntryId]
+          );
+          if (!alreadyReversed) {
+            const orig = this.getJournalEntries(accountCode).find((e) => e.id === postedEntryId);
+            if (orig) {
+              const rev = buildReversalEntry(
+                orig,
+                accountCode,
+                params.reason?.trim() || `تغيير حالة الأداة #${params.instrumentId} إلى ${params.toStatus}`,
+                params.operatorName,
+                reversalDate
+              );
+              this.insertJournalEntryRaw(rev);
+            }
+          }
+        }
+
         this.db.run(
           `UPDATE instruments
            SET status = ?,
@@ -1085,6 +1352,24 @@ export class NotaryService {
           `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, ?, ?, ?, ?)`,
           [params.instrumentId, String(inst!.status), params.toStatus, params.reason ?? null, params.operatorName]
         );
+
+        // If an outgoing SDC settlement instrument is cancelled or rejected, reopen disbursed deposit so a replacement can be issued
+        if (
+          accountCode === 'SDC' &&
+          direction === 'out' &&
+          inst!.sdc_deposit_id &&
+          (params.toStatus === 'cancelled' || params.toStatus === 'rejected')
+        ) {
+          const depositId = Number(inst!.sdc_deposit_id);
+          const dep = this.db.get<{ status: string }>(`SELECT status FROM sdc_deposits WHERE id = ?`, [depositId]);
+          if (dep?.status === 'disbursed') {
+            const hasTaxDoc = this.db.get<{ id: number }>(`SELECT id FROM tax_clearance_docs WHERE deposit_id = ?`, [depositId]);
+            this.db.run(`UPDATE sdc_deposits SET status = ? WHERE id = ?`, [
+              hasTaxDoc ? 'tax_verified' : 'suspended',
+              depositId,
+            ]);
+          }
+        }
       }
     );
   }
@@ -1225,11 +1510,16 @@ export class NotaryService {
         }
         const issueDate = String(instRow.issue_date);
         const depositDate = instRow.deposit_date == null ? null : String(instRow.deposit_date);
-        if (!isCalendarDate(line.lineDate) || !isCalendarDate(issueDate) || line.lineDate < issueDate ||
-            (instRow.direction === 'in' && (!depositDate || !isCalendarDate(depositDate) || line.lineDate < depositDate))) {
+        const directStatement = isDirectStatementKind(instRow.kind as InstrumentKind);
+        if (
+          !isCalendarDate(line.lineDate) ||
+          !isCalendarDate(issueDate) ||
+          line.lineDate < issueDate ||
+          (instRow.direction === 'in' && !directStatement && (!depositDate || !isCalendarDate(depositDate) || line.lineDate < depositDate))
+        ) {
           throw new DomainComplianceError('ERR_STATEMENT_MATCH_INVALID_CHRONOLOGY', line.accountCode, null,
             { instrumentId: params.instrumentId, lineDate: line.lineDate, issueDate, depositDate },
-            'تاريخ كشف الحساب لا يمكن أن يسبق إصدار الصك أو إيداع الصك الوارد.');
+            'تاريخ كشف الحساب لا يمكن أن يسبق إصدار الأداة أو إيداع الصك/النقد الوارد.');
         }
         const slip = instRow.deposit_slip_id
           ? this.db.get<{ account_code: AccountCode }>('SELECT account_code FROM deposit_slips WHERE id = ?', [instRow.deposit_slip_id])
@@ -1237,24 +1527,27 @@ export class NotaryService {
         validateInstrumentTransition({
           accountCode: line.accountCode,
           direction: instRow.direction as InstrumentDirection,
+          kind: instRow.kind as InstrumentKind,
           fromStatus: instRow.status as InstrumentStatus,
           toStatus: 'cleared',
           depositSlipId: instRow.deposit_slip_id ? Number(instRow.deposit_slip_id) : null,
           depositSlipAccountCode: slip?.account_code ?? null,
-          postedEntryId: instRow.posted_entry_id ? Number(instRow.posted_entry_id) : null,
+          postedEntryId: directStatement ? 1 : instRow.posted_entry_id ? Number(instRow.posted_entry_id) : null,
           matchedStatementLineAccountCode: line.accountCode,
           clearanceDate: line.lineDate,
         });
         if (instRow.direction === 'in' && line.direction !== 'credit') {
-          throw new DomainComplianceError('ERR_STATEMENT_DIRECTION_MISMATCH', line.accountCode, null, {}, 'الصك الوارد يطابق سطراً دائناً فقط.');
+          throw new DomainComplianceError('ERR_STATEMENT_DIRECTION_MISMATCH', line.accountCode, null, {}, 'الأداة الواردة تطابق سطراً دائناً فقط.');
         }
         if (instRow.direction === 'out' && line.direction !== 'debit') {
-          throw new DomainComplianceError('ERR_STATEMENT_DIRECTION_MISMATCH', line.accountCode, null, {}, 'الصك الصادر يطابق سطراً مديناً فقط.');
+          throw new DomainComplianceError('ERR_STATEMENT_DIRECTION_MISMATCH', line.accountCode, null, {}, 'الأداة الصادرة تطابق سطراً مديناً فقط.');
         }
       },
       () => {
         const accountCode = lineRow!.account_code as AccountCode;
         const direction = instRow!.direction as InstrumentDirection;
+        const instKind = instRow!.kind as InstrumentKind;
+        const directStatement = isDirectStatementKind(instKind);
         const amountCentimes = Number(instRow!.amount_centimes);
         const lineDate = String(lineRow!.line_date);
         const bankRef = String(lineRow!.bank_reference);
@@ -1262,6 +1555,34 @@ export class NotaryService {
 
         let entryId: number;
         if (direction === 'in') {
+          if (directStatement) {
+            const initialEvent =
+              accountCode === 'OPN'
+                ? this.db.get<{ action_note: string | null }>(
+                    `SELECT action_note FROM instrument_events WHERE instrument_id = ? ORDER BY id ASC LIMIT 1`,
+                    [params.instrumentId]
+                  )
+                : undefined;
+            const parsedOpnMeta = parseOpnIntakeNote(initialEvent?.action_note);
+            const opnCreditAccount = parsedOpnMeta.opnIntakeTarget ?? params.opnIntakeTarget ?? 'OPN_TAX_PROVISIONS';
+            const receiptSuffix = parsedOpnMeta.opnReceiptRef ? ` · وصل ${parsedOpnMeta.opnReceiptRef}` : '';
+
+            // §10 Line 150: Direct transfer/electronic posts both entries dated on statement line date
+            this.insertJournalEntryRaw({
+              accountCode,
+              entryDate: lineDate,
+              entryType: accountCode === 'SDC' ? 'SDC_INCOMING_RECORDED' : 'OPN_INCOMING_RECORDED',
+              debitAccount: accountCode === 'SDC' ? 'SDC_CHEQUES_IN_COLLECTION' : 'OPN_CHEQUES_IN_COLLECTION',
+              creditAccount: accountCode === 'SDC' ? 'SDC_CLIENT_DEPOSITS' : opnCreditAccount,
+              amountCentimes,
+              dossierId,
+              instrumentId: params.instrumentId,
+              documentRef: bankRef,
+              description: `إثبات تحويل/دفع إلكتروني مباشر (${accountCode}) — ${bankRef}${receiptSuffix}`,
+              operatorName: params.operatorName,
+            });
+          }
+
           entryId = this.insertJournalEntryRaw({
             accountCode,
             entryDate: lineDate,
@@ -1281,7 +1602,7 @@ export class NotaryService {
         } else {
           const existingEntryId = instRow!.posted_entry_id ? Number(instRow!.posted_entry_id) : null;
           if (!existingEntryId) {
-            throw new DomainComplianceError('ERR_OUTGOING_MISSING_POSTED_ENTRY', accountCode, dossierId, {}, 'الصك الصادر بلا قيد مرحّل.');
+            throw new DomainComplianceError('ERR_OUTGOING_MISSING_POSTED_ENTRY', accountCode, dossierId, {}, 'الأداة الصادرة بلا قيد مرحّل.');
           }
           entryId = existingEntryId;
         }
@@ -1311,6 +1632,14 @@ export class NotaryService {
               `UPDATE unallocated_sdc_items SET status = 'attributed', attributed_deposit_id = ?, attributed_by_operator = ?, attributed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE statement_line_id = ? AND status = 'open'`,
               [dep.id, params.operatorName, params.statementLineId]
             );
+          }
+        }
+
+        if (accountCode === 'SDC' && direction === 'out' && instRow!.sdc_deposit_id) {
+          const depositId = Number(instRow!.sdc_deposit_id);
+          const dep = this.db.get<{ status: string }>(`SELECT status FROM sdc_deposits WHERE id = ?`, [depositId]);
+          if (dep?.status === 'disbursed' && this.areSettlementChequesConfirmed(depositId)) {
+            this.db.run(`UPDATE sdc_deposits SET status = 'settled' WHERE id = ?`, [depositId]);
           }
         }
 
@@ -1352,35 +1681,57 @@ export class NotaryService {
 
   public executeSdcSettlement(params: {
     depositId: number;
-    sdcChequeBookId: number;
+    sdcChequeBookId?: number | null;
+    paymentMethod?: 'cheque' | 'transfer';
+    externalRef?: string | null;
     issueDate: string;
     operatorName: string;
   }): { settlementId: number; computation: SdcSettlementComputation; taxChequeId: number | null; refundChequeId: number | null } {
+    const paymentMethod = params.paymentMethod ?? 'cheque';
     const dep = this.db.get<Record<string, unknown>>(`SELECT * FROM sdc_deposits WHERE id = ?`, [params.depositId]);
     const taxDoc = this.db.get<Record<string, unknown>>(`SELECT * FROM tax_clearance_docs WHERE deposit_id = ?`, [params.depositId]);
     const incoming = dep
       ? this.db.get<Record<string, unknown>>(`SELECT * FROM instruments WHERE id = ?`, [Number(dep.incoming_instrument_id)])
       : undefined;
-    const party = dep ? this.db.get<{ full_name: string }>(`SELECT full_name FROM parties WHERE id = ?`, [Number(dep.party_id)]) : undefined;
-    const book = this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId);
+    const beneficiaryParty = dep
+      ? this.db.get<{ full_name: string }>(`SELECT full_name FROM parties WHERE id = ?`, [Number(dep.beneficiary_party_id ?? dep.party_id)])
+      : undefined;
+    const payerParty = dep
+      ? this.db.get<{ full_name: string }>(`SELECT full_name FROM parties WHERE id = ?`, [Number(dep.payer_party_id ?? dep.party_id)])
+      : undefined;
+    const book =
+      paymentMethod === 'cheque' && params.sdcChequeBookId
+        ? this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId)
+        : undefined;
 
     return runGuardedMutation(
       this.db,
       { operatorName: params.operatorName, accountCode: 'SDC', dossierId: dep?.dossier_id ? Number(dep.dossier_id) : null, action: 'EXECUTE_SDC_SETTLEMENT' },
       () => {
         if (!dep) throw new DomainComplianceError('ERR_DEPOSIT_NOT_FOUND', 'SDC', null, {}, 'الوديعة غير موجودة.');
-        if (!book) throw new DomainComplianceError('ERR_CHEQUE_BOOK_NOT_FOUND', 'SDC', null, {}, 'دفتر صكوك SDC غير موجود.');
-        if (book.accountCode !== 'SDC') {
-          throw new DomainComplianceError('ERR_CHEQUE_BOOK_WRONG_ACCOUNT', 'SDC', null, { bookAccount: book.accountCode }, 'ممنوع استعمال دفتر OPN لتسوية وديعة SDC.');
+        if (!isCalendarDate(params.issueDate)) {
+          throw new DomainComplianceError('ERR_INVALID_DATE', 'SDC', null, {}, 'تاريخ إصدار أداة الصرف غير صالح.');
+        }
+        if (paymentMethod === 'transfer') {
+          if (!params.externalRef?.trim()) {
+            throw new DomainComplianceError('ERR_TRANSFER_REQUIRES_EXTERNAL_REF', 'SDC', null, {}, 'التحويل الصادر من SDC يتطلب مرجع أمر التحويل.');
+          }
+        } else {
+          if (!book) throw new DomainComplianceError('ERR_CHEQUE_BOOK_NOT_FOUND', 'SDC', null, {}, 'دفتر صكوك SDC غير موجود.');
+          if (book.accountCode !== 'SDC') {
+            throw new DomainComplianceError('ERR_CHEQUE_BOOK_WRONG_ACCOUNT', 'SDC', null, { bookAccount: book.accountCode }, 'ممنوع استعمال دفتر OPN لتسوية وديعة SDC.');
+          }
         }
 
         const calc = computeSdcSettlement({
           depositId: params.depositId,
-          depositStatus: dep.status as 'pending_clearance' | 'suspended' | 'tax_verified' | 'settled',
+          depositKind: dep.deposit_kind as SdcDepositKind,
+          depositStatus: dep.status as 'pending_clearance' | 'suspended' | 'tax_verified' | 'disbursed' | 'settled',
           incomingCleared: incoming?.status === 'cleared',
           hasPostedEntry: Boolean(incoming?.posted_entry_id),
           releaseConditionMet: Number(dep.release_condition_met) === 1,
           depositAmountCentimes: Number(dep.amount_centimes),
+          issueDate: params.issueDate,
           taxDoc: taxDoc
             ? {
                 taxOfficeName: String(taxDoc.tax_office_name),
@@ -1390,143 +1741,305 @@ export class NotaryService {
                 verifiedDebtCentimes: Number(taxDoc.verified_debt_centimes),
               }
             : null,
+          taxRequestFiledAt: dep.tax_request_filed_at ? String(dep.tax_request_filed_at) : null,
+          taxResponseAt: dep.tax_response_at ? String(dep.tax_response_at) : null,
+          exemptionBasis: (dep.exemption_basis as SdcExemptionBasis | null) ?? null,
+          exemptionDocRef: dep.exemption_doc_ref ? String(dep.exemption_doc_ref) : null,
+          exemptionDocDate: dep.exemption_doc_date ? String(dep.exemption_doc_date) : null,
+          companyRcRef: dep.company_rc_ref ? String(dep.company_rc_ref) : null,
+          companyRcDate: dep.company_rc_date ? String(dep.company_rc_date) : null,
+          subscribedAt: dep.subscribed_at ? String(dep.subscribed_at) : null,
         });
 
-        let expectedNext = book.nextExpectedNumber;
-        if (calc.issueTaxCheque) {
-          validateOutgoingChequeFromBook({ ...book, nextExpectedNumber: expectedNext }, 'SDC', expectedNext);
-          expectedNext += 1;
-        }
-        if (calc.issueRefundCheque) {
-          validateOutgoingChequeFromBook({ ...book, nextExpectedNumber: expectedNext }, 'SDC', expectedNext);
+        const existingActiveTax = this.db.get<{ id: number }>(
+          `SELECT id FROM instruments WHERE sdc_deposit_id = ? AND sdc_role = 'TAX_DEBT' AND status NOT IN ('cancelled', 'rejected') LIMIT 1`,
+          [params.depositId]
+        );
+        const existingActiveRefund = this.db.get<{ id: number }>(
+          `SELECT id FROM instruments WHERE sdc_deposit_id = ? AND sdc_role = 'CLIENT_REFUND' AND status NOT IN ('cancelled', 'rejected') LIMIT 1`,
+          [params.depositId]
+        );
+
+        if (paymentMethod === 'cheque' && book) {
+          let expectedNext = book.nextExpectedNumber;
+          if (calc.issueTaxCheque && !existingActiveTax) {
+            validateOutgoingChequeFromBook({ ...book, nextExpectedNumber: expectedNext }, 'SDC', expectedNext);
+            expectedNext += 1;
+          }
+          if (calc.issueRefundCheque && !existingActiveRefund) {
+            validateOutgoingChequeFromBook({ ...book, nextExpectedNumber: expectedNext }, 'SDC', expectedNext);
+          }
         }
       },
       () => {
         const calc = computeSdcSettlement({
           depositId: params.depositId,
-          depositStatus: dep!.status as 'tax_verified',
-          incomingCleared: true,
-          hasPostedEntry: true,
-          releaseConditionMet: true,
+          depositKind: dep!.deposit_kind as SdcDepositKind,
+          depositStatus: dep!.status as 'pending_clearance' | 'suspended' | 'tax_verified' | 'disbursed' | 'settled',
+          incomingCleared: incoming?.status === 'cleared',
+          hasPostedEntry: Boolean(incoming?.posted_entry_id),
+          releaseConditionMet: Number(dep!.release_condition_met) === 1,
           depositAmountCentimes: Number(dep!.amount_centimes),
-          taxDoc: {
-            taxOfficeName: String(taxDoc!.tax_office_name),
-            documentRef: String(taxDoc!.document_ref),
-            issuedDate: String(taxDoc!.issued_date),
-            hasDebt: Number(taxDoc!.has_debt) === 1,
-            verifiedDebtCentimes: Number(taxDoc!.verified_debt_centimes),
-          },
+          issueDate: params.issueDate,
+          taxDoc: taxDoc
+            ? {
+                taxOfficeName: String(taxDoc.tax_office_name),
+                documentRef: String(taxDoc.document_ref),
+                issuedDate: String(taxDoc.issued_date),
+                hasDebt: Number(taxDoc.has_debt) === 1,
+                verifiedDebtCentimes: Number(taxDoc.verified_debt_centimes),
+              }
+            : null,
+          taxRequestFiledAt: dep!.tax_request_filed_at ? String(dep!.tax_request_filed_at) : null,
+          taxResponseAt: dep!.tax_response_at ? String(dep!.tax_response_at) : null,
+          exemptionBasis: (dep!.exemption_basis as SdcExemptionBasis | null) ?? null,
+          exemptionDocRef: dep!.exemption_doc_ref ? String(dep!.exemption_doc_ref) : null,
+          exemptionDocDate: dep!.exemption_doc_date ? String(dep!.exemption_doc_date) : null,
+          companyRcRef: dep!.company_rc_ref ? String(dep!.company_rc_ref) : null,
+          companyRcDate: dep!.company_rc_date ? String(dep!.company_rc_date) : null,
+          subscribedAt: dep!.subscribed_at ? String(dep!.subscribed_at) : null,
         });
 
-        let taxChequeId: number | null = null;
-        let refundChequeId: number | null = null;
+        const existingActiveTax = this.db.get<{ id: number }>(
+          `SELECT id FROM instruments WHERE sdc_deposit_id = ? AND sdc_role = 'TAX_DEBT' AND status NOT IN ('cancelled', 'rejected') LIMIT 1`,
+          [params.depositId]
+        );
+        const existingActiveRefund = this.db.get<{ id: number }>(
+          `SELECT id FROM instruments WHERE sdc_deposit_id = ? AND sdc_role = 'CLIENT_REFUND' AND status NOT IN ('cancelled', 'rejected') LIMIT 1`,
+          [params.depositId]
+        );
+
+        let taxChequeId: number | null = existingActiveTax?.id ?? null;
+        let refundChequeId: number | null = existingActiveRefund?.id ?? null;
         const dossierId = dep!.dossier_id ? Number(dep!.dossier_id) : null;
-        const partyId = Number(dep!.party_id);
-        const taxDocId = Number(taxDoc!.id);
-
+        const recipientPartyId =
+          calc.recipientRole === 'payer'
+            ? Number(dep!.payer_party_id ?? dep!.party_id)
+            : Number(dep!.beneficiary_party_id ?? dep!.party_id);
+        const recipientPartyName =
+          calc.recipientRole === 'payer' ? payerParty!.full_name : beneficiaryParty!.full_name;
+        const taxDocId = taxDoc ? Number(taxDoc.id) : null;
         const officeName = this.getOfficeConfig()?.notaryName ?? 'الموثق';
+        const basisLabel =
+          calc.settlementBasis === 'TAX_DOC'
+            ? `وثيقة ${taxDoc!.document_ref}`
+            : calc.settlementBasis === 'ART256_30D_TIMEOUT'
+            ? 'انقضاء 30 يوماً (م.256)'
+            : calc.settlementBasis === 'ART257_EXEMPTION'
+            ? `إعفاء م.257 (${dep!.exemption_doc_ref})`
+            : calc.settlementBasis === 'COMPANY_CAPITAL_RC'
+            ? `قيد السجل التجاري ${dep!.company_rc_ref}`
+            : calc.settlementBasis === 'COMPANY_CAPITAL_6M_REFUND'
+            ? 'انقضاء 6 أشهر دون تأسيس (م.567 ق.ت)'
+            : `صرف قسط ترقية عقارية (${dep!.exemption_doc_ref ?? 'م.256'})`;
 
-        if (calc.issueTaxCheque) {
-          const curBook = this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId)!;
-          const num = curBook.nextExpectedNumber;
-          const chqRes = this.db.run(
-            `INSERT INTO instruments (
-              internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
-              sdc_deposit_id, tax_clearance_doc_id, book_id, cheque_number_int, instrument_number,
-              drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
-            ) VALUES (?, 'SDC', 'out', 'personal_cheque', 'TAX_DEBT', ?, ?, ?, ?, ?, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
-            [
-              `SDC-TAX-${params.depositId}-${num}`,
+        if (calc.issueTaxCheque && !existingActiveTax) {
+          if (paymentMethod === 'transfer') {
+            const trRef = `${params.externalRef!.trim()}-TAX`;
+            const chqRes = this.db.run(
+              `INSERT INTO instruments (
+                internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
+                sdc_deposit_id, tax_clearance_doc_id, book_id, cheque_number_int, instrument_number, external_ref,
+                drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
+              ) VALUES (?, 'SDC', 'out', 'transfer', 'TAX_DEBT', ?, ?, ?, ?, NULL, NULL, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
+              [
+                `SDC-TAX-TR-${params.depositId}-${Date.now()}`,
+                dossierId,
+                Number(dep!.payer_party_id ?? dep!.party_id),
+                params.depositId,
+                taxDocId,
+                trRef,
+                trRef,
+                officeName,
+                String(taxDoc!.tax_office_name),
+                calc.taxDebtPaidCentimes,
+                params.issueDate,
+                params.operatorName,
+              ]
+            );
+            taxChequeId = chqRes.lastInsertRowid;
+            const entryId = this.insertJournalEntryRaw({
+              accountCode: 'SDC',
+              entryDate: params.issueDate,
+              entryType: 'SDC_TAX_DEBT_PAID',
+              debitAccount: 'SDC_CLIENT_DEPOSITS',
+              creditAccount: 'SDC_TREASURY',
+              amountCentimes: calc.taxDebtPaidCentimes,
               dossierId,
-              partyId,
-              params.depositId,
-              taxDocId,
-              params.sdcChequeBookId,
-              num,
-              String(num),
-              officeName,
-              String(taxDoc!.tax_office_name),
-              calc.taxDebtPaidCentimes,
-              params.issueDate,
-              params.operatorName,
-            ]
-          );
-          taxChequeId = chqRes.lastInsertRowid;
-          const entryId = this.insertJournalEntryRaw({
-            accountCode: 'SDC',
-            entryDate: params.issueDate,
-            entryType: 'SDC_TAX_DEBT_PAID',
-            debitAccount: 'SDC_CLIENT_DEPOSITS',
-            creditAccount: 'SDC_TREASURY',
-            amountCentimes: calc.taxDebtPaidCentimes,
-            dossierId,
-            instrumentId: taxChequeId,
-            documentRef: `CHQ-SDC-${num}`,
-            description: `صك دين جبائي لأمر ${taxDoc!.tax_office_name}`,
-            operatorName: params.operatorName,
-          });
-          this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, taxChequeId]);
-          this.db.run(
-            `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
-            [taxChequeId, `تسوية دين قباضة الضرائب — وثيقة ${taxDoc!.document_ref}`, params.operatorName]
-          );
+              instrumentId: taxChequeId,
+              documentRef: `VIR-SDC-${trRef}`,
+              description: `تحويل دين جبائي لأمر ${taxDoc!.tax_office_name}`,
+              operatorName: params.operatorName,
+            });
+            this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, taxChequeId]);
+            this.db.run(
+              `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
+              [taxChequeId, `تحويل صادر لقباضة الضرائب — ${basisLabel}`, params.operatorName]
+            );
+          } else {
+            const curBook = this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId)!;
+            const num = curBook.nextExpectedNumber;
+            const chqRes = this.db.run(
+              `INSERT INTO instruments (
+                internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
+                sdc_deposit_id, tax_clearance_doc_id, book_id, cheque_number_int, instrument_number,
+                drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
+              ) VALUES (?, 'SDC', 'out', 'personal_cheque', 'TAX_DEBT', ?, ?, ?, ?, ?, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
+              [
+                `SDC-TAX-${params.depositId}-${num}`,
+                dossierId,
+                Number(dep!.payer_party_id ?? dep!.party_id),
+                params.depositId,
+                taxDocId,
+                params.sdcChequeBookId,
+                num,
+                String(num),
+                officeName,
+                String(taxDoc!.tax_office_name),
+                calc.taxDebtPaidCentimes,
+                params.issueDate,
+                params.operatorName,
+              ]
+            );
+            taxChequeId = chqRes.lastInsertRowid;
+            const entryId = this.insertJournalEntryRaw({
+              accountCode: 'SDC',
+              entryDate: params.issueDate,
+              entryType: 'SDC_TAX_DEBT_PAID',
+              debitAccount: 'SDC_CLIENT_DEPOSITS',
+              creditAccount: 'SDC_TREASURY',
+              amountCentimes: calc.taxDebtPaidCentimes,
+              dossierId,
+              instrumentId: taxChequeId,
+              documentRef: `CHQ-SDC-${num}`,
+              description: `صك دين جبائي لأمر ${taxDoc!.tax_office_name}`,
+              operatorName: params.operatorName,
+            });
+            this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, taxChequeId]);
+            this.db.run(
+              `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
+              [taxChequeId, `تسوية دين قباضة الضرائب — ${basisLabel}`, params.operatorName]
+            );
+          }
         }
 
-        if (calc.issueRefundCheque) {
-          const curBook = this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId)!;
-          const num = curBook.nextExpectedNumber;
-          const chqRes = this.db.run(
-            `INSERT INTO instruments (
-              internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
-              sdc_deposit_id, tax_clearance_doc_id, book_id, cheque_number_int, instrument_number,
-              drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
-            ) VALUES (?, 'SDC', 'out', 'personal_cheque', 'CLIENT_REFUND', ?, ?, ?, ?, ?, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
-            [
-              `SDC-REF-${params.depositId}-${num}`,
+        if (calc.issueRefundCheque && !existingActiveRefund) {
+          if (paymentMethod === 'transfer') {
+            const trRef = calc.issueTaxCheque ? `${params.externalRef!.trim()}-REF` : params.externalRef!.trim();
+            const chqRes = this.db.run(
+              `INSERT INTO instruments (
+                internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
+                sdc_deposit_id, tax_clearance_doc_id, book_id, cheque_number_int, instrument_number, external_ref,
+                drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
+              ) VALUES (?, 'SDC', 'out', 'transfer', 'CLIENT_REFUND', ?, ?, ?, ?, NULL, NULL, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
+              [
+                `SDC-REF-TR-${params.depositId}-${Date.now()}`,
+                dossierId,
+                recipientPartyId,
+                params.depositId,
+                taxDocId,
+                trRef,
+                trRef,
+                officeName,
+                recipientPartyName,
+                calc.clientRefundCentimes,
+                params.issueDate,
+                params.operatorName,
+              ]
+            );
+            refundChequeId = chqRes.lastInsertRowid;
+            const entryId = this.insertJournalEntryRaw({
+              accountCode: 'SDC',
+              entryDate: params.issueDate,
+              entryType: 'SDC_DEPOSIT_REFUND',
+              debitAccount: 'SDC_CLIENT_DEPOSITS',
+              creditAccount: 'SDC_TREASURY',
+              amountCentimes: calc.clientRefundCentimes,
               dossierId,
-              partyId,
-              params.depositId,
-              taxDocId,
-              params.sdcChequeBookId,
-              num,
-              String(num),
-              officeName,
-              party!.full_name,
-              calc.clientRefundCentimes,
-              params.issueDate,
-              params.operatorName,
-            ]
-          );
-          refundChequeId = chqRes.lastInsertRowid;
-          const entryId = this.insertJournalEntryRaw({
-            accountCode: 'SDC',
-            entryDate: params.issueDate,
-            entryType: 'SDC_DEPOSIT_REFUND',
-            debitAccount: 'SDC_CLIENT_DEPOSITS',
-            creditAccount: 'SDC_TREASURY',
-            amountCentimes: calc.clientRefundCentimes,
-            dossierId,
-            instrumentId: refundChequeId,
-            documentRef: `CHQ-SDC-${num}`,
-            description: `صك رد باقي الوديعة للزبون ${party!.full_name}`,
-            operatorName: params.operatorName,
-          });
-          this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, refundChequeId]);
-          this.db.run(
-            `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
-            [refundChequeId, `رد باقي الوديعة للزبون`, params.operatorName]
-          );
+              instrumentId: refundChequeId,
+              documentRef: `VIR-SDC-${trRef}`,
+              description: `تحويل صرف الوديعة لأمر ${recipientPartyName} (${basisLabel})`,
+              operatorName: params.operatorName,
+            });
+            this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, refundChequeId]);
+            this.db.run(
+              `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
+              [refundChequeId, `تحويل صرف مستحق الوديعة — ${basisLabel}`, params.operatorName]
+            );
+          } else {
+            const curBook = this.getChequeBooks().find((b) => b.id === params.sdcChequeBookId)!;
+            const num = curBook.nextExpectedNumber;
+            const chqRes = this.db.run(
+              `INSERT INTO instruments (
+                internal_ref, account_code, direction, kind, sdc_role, dossier_id, party_id,
+                sdc_deposit_id, tax_clearance_doc_id, book_id, cheque_number_int, instrument_number,
+                drawer_bank, drawer_name, payee_name, amount_centimes, issue_date, status, operator_name
+              ) VALUES (?, 'SDC', 'out', 'personal_cheque', 'CLIENT_REFUND', ?, ?, ?, ?, ?, ?, ?, 'خزينة الولاية — SDC', ?, ?, ?, ?, 'clearing', ?)`,
+              [
+                `SDC-REF-${params.depositId}-${num}`,
+                dossierId,
+                recipientPartyId,
+                params.depositId,
+                taxDocId,
+                params.sdcChequeBookId,
+                num,
+                String(num),
+                officeName,
+                recipientPartyName,
+                calc.clientRefundCentimes,
+                params.issueDate,
+                params.operatorName,
+              ]
+            );
+            refundChequeId = chqRes.lastInsertRowid;
+            const entryId = this.insertJournalEntryRaw({
+              accountCode: 'SDC',
+              entryDate: params.issueDate,
+              entryType: 'SDC_DEPOSIT_REFUND',
+              debitAccount: 'SDC_CLIENT_DEPOSITS',
+              creditAccount: 'SDC_TREASURY',
+              amountCentimes: calc.clientRefundCentimes,
+              dossierId,
+              instrumentId: refundChequeId,
+              documentRef: `CHQ-SDC-${num}`,
+              description: `صك صرف مستحق الوديعة لأمر ${recipientPartyName} (${basisLabel})`,
+              operatorName: params.operatorName,
+            });
+            this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, refundChequeId]);
+            this.db.run(
+              `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
+              [refundChequeId, `صرف مستحق الوديعة — ${basisLabel}`, params.operatorName]
+            );
+          }
+        }
+
+        // Reuse existing settlement row when replacing only a cancelled instrument, else insert a fresh settlement record
+        const existingSettlement = this.db.get<{ id: number }>(
+          `SELECT id FROM sdc_settlements WHERE deposit_id = ? ORDER BY id DESC LIMIT 1`,
+          [params.depositId]
+        );
+        const alreadyLinked =
+          existingSettlement &&
+          ((taxChequeId &&
+            this.db.get<{ id: number }>(`SELECT id FROM sdc_settlements WHERE tax_cheque_id = ?`, [taxChequeId])) ||
+            (refundChequeId &&
+              this.db.get<{ id: number }>(`SELECT id FROM sdc_settlements WHERE refund_cheque_id = ?`, [refundChequeId])));
+
+        if (existingSettlement && alreadyLinked) {
+          this.db.run(`UPDATE sdc_deposits SET status = 'disbursed' WHERE id = ?`, [params.depositId]);
+          return { settlementId: existingSettlement.id, computation: calc, taxChequeId, refundChequeId };
         }
 
         const setRes = this.db.run(
           `INSERT INTO sdc_settlements (
-            deposit_id, tax_clearance_doc_id, deposit_amount_centimes, verified_debt_centimes,
+            deposit_id, tax_clearance_doc_id, settlement_basis, deposit_amount_centimes, verified_debt_centimes,
             tax_debt_paid_centimes, client_refund_centimes, unpaid_client_debt_centimes,
             tax_cheque_id, refund_cheque_id, operator_name
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             params.depositId,
             taxDocId,
+            calc.settlementBasis,
             calc.depositAmountCentimes,
             calc.verifiedDebtCentimes,
             calc.taxDebtPaidCentimes,
@@ -1544,7 +2057,9 @@ export class NotaryService {
   }
 
   public issueOpnOutgoingCheque(params: {
-    opnChequeBookId: number;
+    opnChequeBookId?: number | null;
+    paymentMethod?: 'cheque' | 'transfer';
+    externalRef?: string | null;
     opnRole: OpnOutgoingRole;
     dossierId?: number | null;
     partyId?: number | null;
@@ -1555,43 +2070,86 @@ export class NotaryService {
     expenseCategory?: 'rent' | 'salary' | 'cnas' | 'g50_tva' | 'insurance' | 'supplies' | 'disbursement' | 'opn_provision_refund';
     operatorName: string;
   }): number {
-    const book = this.getChequeBooks().find((b) => b.id === params.opnChequeBookId);
+    const paymentMethod = params.paymentMethod ?? 'cheque';
+    const book =
+      paymentMethod === 'cheque' && params.opnChequeBookId
+        ? this.getChequeBooks().find((b) => b.id === params.opnChequeBookId)
+        : undefined;
     return runGuardedMutation(
       this.db,
       { operatorName: params.operatorName, accountCode: 'OPN', dossierId: params.dossierId ?? null, action: `ISSUE_OPN_${params.opnRole}` },
       () => {
-        if (!book) throw new DomainComplianceError('ERR_CHEQUE_BOOK_NOT_FOUND', 'OPN', null, {}, 'دفتر صكوك OPN غير موجود.');
-        validateOutgoingChequeFromBook(book, 'OPN', book.nextExpectedNumber);
+        if (!isCalendarDate(params.issueDate) || !params.payeeName.trim() || !params.supportingDocRef.trim()) {
+          throw new DomainComplianceError('ERR_OPN_OUTGOING_INCOMPLETE', 'OPN', params.dossierId ?? null, {}, 'اسم المستفيد والمرجع والتاريخ الصحيح إلزامية.');
+        }
+        if (paymentMethod === 'transfer') {
+          if (!params.externalRef?.trim()) {
+            throw new DomainComplianceError('ERR_TRANSFER_REQUIRES_EXTERNAL_REF', 'OPN', params.dossierId ?? null, {}, 'التحويل الصادر من OPN يتطلب مرجع العملية.');
+          }
+        } else {
+          if (!book) throw new DomainComplianceError('ERR_CHEQUE_BOOK_NOT_FOUND', 'OPN', null, {}, 'دفتر صكوك OPN غير موجود.');
+          validateOutgoingChequeFromBook(book, 'OPN', book.nextExpectedNumber);
+        }
         if (params.opnRole === 'OPN_PROVISION_REFUND' && !params.dossierId) {
           throw new DomainComplianceError('ERR_OPN_REFUND_REQUIRES_DOSSIER', 'OPN', null, {}, 'استرداد OPN_PROVISION_REFUND يتطلب ربطه بالملف.');
         }
       },
       () => {
-        const curBook = this.getChequeBooks().find((b) => b.id === params.opnChequeBookId)!;
-        const num = curBook.nextExpectedNumber;
         const officeName = this.getOfficeConfig()?.notaryName ?? 'الموثق';
-        const chqRes = this.db.run(
-          `INSERT INTO instruments (
-            internal_ref, account_code, direction, kind, opn_role, dossier_id, party_id,
-            book_id, cheque_number_int, instrument_number, drawer_bank, drawer_name, payee_name,
-            amount_centimes, issue_date, status, operator_name
-          ) VALUES (?, 'OPN', 'out', 'personal_cheque', ?, ?, ?, ?, ?, ?, 'خزينة الولاية — OPN', ?, ?, ?, ?, 'clearing', ?)`,
-          [
-            `OPN-OUT-${num}-${Date.now()}`,
-            params.opnRole,
-            params.dossierId ?? null,
-            params.partyId ?? null,
-            params.opnChequeBookId,
-            num,
-            String(num),
-            officeName,
-            params.payeeName.trim(),
-            params.amountCentimes,
-            params.issueDate,
-            params.operatorName,
-          ]
-        );
-        const instrumentId = chqRes.lastInsertRowid;
+        let instrumentId: number;
+        let docPrefix: string;
+
+        if (paymentMethod === 'transfer') {
+          const ext = params.externalRef!.trim();
+          const chqRes = this.db.run(
+            `INSERT INTO instruments (
+              internal_ref, account_code, direction, kind, opn_role, dossier_id, party_id,
+              book_id, cheque_number_int, instrument_number, external_ref, drawer_bank, drawer_name, payee_name,
+              amount_centimes, issue_date, status, operator_name
+            ) VALUES (?, 'OPN', 'out', 'transfer', ?, ?, ?, NULL, NULL, ?, ?, 'خزينة الولاية — OPN', ?, ?, ?, ?, 'clearing', ?)`,
+            [
+              `OPN-TR-OUT-${Date.now()}`,
+              params.opnRole,
+              params.dossierId ?? null,
+              params.partyId ?? null,
+              ext,
+              ext,
+              officeName,
+              params.payeeName.trim(),
+              params.amountCentimes,
+              params.issueDate,
+              params.operatorName,
+            ]
+          );
+          instrumentId = chqRes.lastInsertRowid;
+          docPrefix = `VIR-OPN-${ext}`;
+        } else {
+          const curBook = this.getChequeBooks().find((b) => b.id === params.opnChequeBookId)!;
+          const num = curBook.nextExpectedNumber;
+          const chqRes = this.db.run(
+            `INSERT INTO instruments (
+              internal_ref, account_code, direction, kind, opn_role, dossier_id, party_id,
+              book_id, cheque_number_int, instrument_number, drawer_bank, drawer_name, payee_name,
+              amount_centimes, issue_date, status, operator_name
+            ) VALUES (?, 'OPN', 'out', 'personal_cheque', ?, ?, ?, ?, ?, ?, 'خزينة الولاية — OPN', ?, ?, ?, ?, 'clearing', ?)`,
+            [
+              `OPN-OUT-${num}-${Date.now()}`,
+              params.opnRole,
+              params.dossierId ?? null,
+              params.partyId ?? null,
+              params.opnChequeBookId,
+              num,
+              String(num),
+              officeName,
+              params.payeeName.trim(),
+              params.amountCentimes,
+              params.issueDate,
+              params.operatorName,
+            ]
+          );
+          instrumentId = chqRes.lastInsertRowid;
+          docPrefix = `CHQ-OPN-${num}`;
+        }
 
         const entryType =
           params.opnRole === 'OPN_PROVISION_REFUND'
@@ -1613,7 +2171,7 @@ export class NotaryService {
           amountCentimes: params.amountCentimes,
           dossierId: params.dossierId ?? null,
           instrumentId,
-          documentRef: params.supportingDocRef,
+          documentRef: `${docPrefix} | ${params.supportingDocRef.trim()}`,
           description: `${params.opnRole} — ${params.payeeName}`,
           operatorName: params.operatorName,
         });
@@ -1621,7 +2179,7 @@ export class NotaryService {
         this.db.run(`UPDATE instruments SET posted_entry_id = ? WHERE id = ?`, [entryId, instrumentId]);
         this.db.run(
           `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, NULL, 'clearing', ?, ?)`,
-          [instrumentId, `${params.opnRole} — ${params.supportingDocRef}`, params.operatorName]
+          [instrumentId, `${params.opnRole} (${docPrefix}) — ${params.supportingDocRef}`, params.operatorName]
         );
 
         if (params.opnRole === 'OFFICE_EXPENSE' || params.opnRole === 'OPN_PROVISION_REFUND') {
@@ -1819,7 +2377,9 @@ export class NotaryService {
     unallocatedId: number;
     dossierId: number | null;
     partyId: number;
+    beneficiaryPartyId?: number | null;
     depositKind: SdcDepositKind;
+    contractSignedAt?: string | null;
     operatorName: string;
   }): number {
     const item = this.db.get<Record<string, unknown>>(`SELECT * FROM unallocated_sdc_items WHERE id = ?`, [params.unallocatedId]);
@@ -1844,44 +2404,53 @@ export class NotaryService {
         const lineDate = String(line!.line_date);
         const officeName = this.getOfficeConfig()?.notaryName ?? 'الموثق';
 
-        const slipRes = this.db.run(
-          `INSERT INTO deposit_slips (slip_number, account_code, deposited_at, operator_name, notes) VALUES (?, 'SDC', ?, ?, ?)`,
-          [`ATTR-${bankRef}`, lineDate, params.operatorName, 'تخصيص وديعة غير منسوبة في كشف SDC']
-        );
-
+        // §9 & §10: Attribute direct transfer directly from statement line without synthetic deposit slip; post both entries dated lineDate
         const instRes = this.db.run(
           `INSERT INTO instruments (
             internal_ref, account_code, direction, kind, dossier_id, party_id,
-            instrument_number, drawer_name, payee_name, amount_centimes, issue_date,
+            instrument_number, external_ref, drawer_name, payee_name, amount_centimes, issue_date,
             deposit_slip_id, deposit_date, status, operator_name
-          ) VALUES (?, 'SDC', 'in', 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deposited', ?)`,
+          ) VALUES (?, 'SDC', 'in', 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'recorded', ?)`,
           [
             `SDC-ATTR-${lineId}-${Date.now()}`,
             params.dossierId,
             params.partyId,
             bankRef,
+            bankRef,
             party!.full_name,
             officeName,
             amount,
-            lineDate,
-            slipRes.lastInsertRowid,
             lineDate,
             params.operatorName,
           ]
         );
         const instrumentId = instRes.lastInsertRowid;
 
-        const entryId = this.insertJournalEntryRaw({
+        this.insertJournalEntryRaw({
           accountCode: 'SDC',
           entryDate: lineDate,
-          entryType: 'SDC_INCOMING_CLEARED',
-          debitAccount: 'SDC_TREASURY',
+          entryType: 'SDC_INCOMING_RECORDED',
+          debitAccount: 'SDC_CHEQUES_IN_COLLECTION',
           creditAccount: 'SDC_CLIENT_DEPOSITS',
           amountCentimes: amount,
           dossierId: params.dossierId,
           instrumentId,
           documentRef: bankRef,
-          description: `تخصيص تحويل SDC غير منسوب (${bankRef})`,
+          description: `إثبات تحويل SDC غير منسوب (${bankRef})`,
+          operatorName: params.operatorName,
+        });
+
+        const entryId = this.insertJournalEntryRaw({
+          accountCode: 'SDC',
+          entryDate: lineDate,
+          entryType: 'SDC_INCOMING_CLEARED',
+          debitAccount: 'SDC_TREASURY',
+          creditAccount: 'SDC_CHEQUES_IN_COLLECTION',
+          amountCentimes: amount,
+          dossierId: params.dossierId,
+          instrumentId,
+          documentRef: bankRef,
+          description: `رصد تحويل SDC مباشر من كشف الخزينة (${bankRef})`,
           operatorName: params.operatorName,
         });
 
@@ -1894,14 +2463,42 @@ export class NotaryService {
           [entryId, lineDate, instrumentId]
         );
         this.db.run(
-          `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, 'deposited', 'cleared', ?, ?)`,
-          [instrumentId, `نسبة وديعة من كشف SDC (${bankRef})`, params.operatorName]
+          `INSERT INTO instrument_events (instrument_id, from_status, to_status, action_note, operator_name) VALUES (?, 'recorded', 'cleared', ?, ?)`,
+          [instrumentId, `نسبة تحويل مباشر من كشف SDC (${bankRef})`, params.operatorName]
         );
 
+        const beneficiaryId =
+          params.beneficiaryPartyId ??
+          this.resolveDefaultBeneficiaryPartyId(params.dossierId, params.depositKind, params.partyId);
+        const dossierRow = params.dossierId
+          ? this.db.get<{ signed_at: string | null }>(`SELECT signed_at FROM dossiers WHERE id = ?`, [params.dossierId])
+          : undefined;
+        const unmet = params.dossierId
+          ? this.db.get<{ cnt: number }>(
+              `SELECT COUNT(*) AS cnt FROM dossier_release_conditions WHERE dossier_id = ? AND is_met = 0`,
+              [params.dossierId]
+            )?.cnt ?? 0
+          : 0;
+
         const depRes = this.db.run(
-          `INSERT INTO sdc_deposits (dossier_id, party_id, deposit_kind, incoming_instrument_id, matched_statement_line_id, amount_centimes, status, release_condition_met, operator_name)
-           VALUES (?, ?, ?, ?, ?, ?, 'suspended', 1, ?)`,
-          [params.dossierId, params.partyId, params.depositKind, instrumentId, lineId, amount, params.operatorName]
+          `INSERT INTO sdc_deposits (
+             dossier_id, party_id, payer_party_id, beneficiary_party_id, deposit_kind,
+             incoming_instrument_id, matched_statement_line_id, amount_centimes, status,
+             release_condition_met, contract_signed_at, operator_name
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'suspended', ?, ?, ?)`,
+          [
+            params.dossierId,
+            params.partyId,
+            params.partyId,
+            beneficiaryId,
+            params.depositKind,
+            instrumentId,
+            lineId,
+            amount,
+            unmet === 0 ? 1 : 0,
+            params.contractSignedAt ?? dossierRow?.signed_at ?? null,
+            params.operatorName,
+          ]
         );
         const depositId = depRes.lastInsertRowid;
 
@@ -1959,9 +2556,11 @@ export class NotaryService {
           String(i.issue_date),
           (i.origin_zone as OriginZone) ?? 'DZ',
           todayIso,
-          i.status as InstrumentStatus
+          i.status as InstrumentStatus,
+          i.kind as InstrumentKind
         ),
-      }));
+      }))
+      .filter((entry): entry is TodayDashboardData['chequeDeadlines'][number] => entry.deadline !== null);
 
     const stubGaps = books
       .map((b) => {
@@ -2007,9 +2606,28 @@ export class NotaryService {
       );
     }
 
+    for (const dep of this.getSdcDeposits()) {
+      if (dep.dossierId && dep.dossierNumber) {
+        dossierAlerts.push(
+          ...evaluateArt256DepositMilestones({
+            depositId: dep.id,
+            dossierId: dep.dossierId,
+            dossierNumber: dep.dossierNumber,
+            depositKind: dep.depositKind,
+            depositStatus: dep.status,
+            contractSignedAt: dep.contractSignedAt,
+            taxRequestFiledAt: dep.taxRequestFiledAt,
+            taxResponseAt: dep.taxResponseAt,
+            exemptionBasis: dep.exemptionBasis,
+            todayIso,
+          })
+        );
+      }
+    }
+
     const configTodoWarnings: string[] = [];
     if (tariff.tvaIsConfigTodo) configTodoWarnings.push('نسبة الرسم على القيمة المضافة (TVA 19%) تنتظر التأكيد من الجريدة الرسمية.');
-    if (tariff.cashCeilingIsConfigTodo) configTodoWarnings.push('سقف الدفع النقدي على OPN ينتظر التأكيد من قانون المالية.');
+    if (tariff.cashCeilingIsConfigTodo) configTodoWarnings.push('سقف الدفع النقدي (100,000 دج) استئناسي بتحذير ولا يجمّد الوصولات.');
     if (tariff.taxRules.some((r) => r.isConfigTodo)) configTodoWarnings.push('نسب رسوم التسجيل والإشهار تحمل علامة CONFIG_TODO (الوصولات تبقى مسودة فقط).');
     if (tariff.registrationDeadlineIsConfigTodo || tariff.publicityAlertIsConfigTodo || tariff.dormantDepositIsConfigTodo) {
       configTodoWarnings.push('بعض آجال التنبيه (التسجيل / الإشهار / الودائع النائمة) تحمل علامة CONFIG_TODO (تحذير فقط).');
@@ -2078,6 +2696,7 @@ export class NotaryService {
     bookId: number | null;
     chequeNumberInt: number | null;
     instrumentNumber: string;
+    externalRef: string | null;
     drawerBank: string | null;
     drawerName: string;
     payeeName: string;
@@ -2088,6 +2707,7 @@ export class NotaryService {
     depositDate: string | null;
     clearanceDate: string | null;
     status: InstrumentStatus;
+    amountLayer: AmountLayerBadge;
     rejectionReason: string | null;
     cancellationReason: string | null;
     postedEntryId: number | null;
@@ -2109,11 +2729,13 @@ export class NotaryService {
         r.account_code === 'OPN' && r.direction === 'in'
           ? parseOpnIntakeNote(r.initial_note ? String(r.initial_note) : null)
           : { opnIntakeTarget: null, opnReceiptRef: null };
+      const direction = r.direction as InstrumentDirection;
+      const status = r.status as InstrumentStatus;
       return {
         id: Number(r.id),
         internalRef: String(r.internal_ref),
         accountCode: r.account_code as AccountCode,
-        direction: r.direction as InstrumentDirection,
+        direction,
         kind: r.kind as InstrumentKind,
         sdcRole: r.sdc_role ? (r.sdc_role as SdcOutgoingRole) : null,
         opnRole: r.opn_role ? (r.opn_role as OpnOutgoingRole) : null,
@@ -2124,6 +2746,7 @@ export class NotaryService {
         bookId: r.book_id ? Number(r.book_id) : null,
         chequeNumberInt: r.cheque_number_int ? Number(r.cheque_number_int) : null,
         instrumentNumber: String(r.instrument_number),
+        externalRef: r.external_ref ? String(r.external_ref) : null,
         drawerBank: r.drawer_bank ? String(r.drawer_bank) : null,
         drawerName: String(r.drawer_name),
         payeeName: String(r.payee_name),
@@ -2133,7 +2756,8 @@ export class NotaryService {
         depositSlipId: r.deposit_slip_id ? Number(r.deposit_slip_id) : null,
         depositDate: r.deposit_date ? String(r.deposit_date) : null,
         clearanceDate: r.clearance_date ? String(r.clearance_date) : null,
-        status: r.status as InstrumentStatus,
+        status,
+        amountLayer: getInstrumentAmountLayerInfo(direction, status),
         rejectionReason: r.rejection_reason ? String(r.rejection_reason) : null,
         cancellationReason: r.cancellation_reason ? String(r.cancellation_reason) : null,
         postedEntryId: r.posted_entry_id ? Number(r.posted_entry_id) : null,
@@ -2184,12 +2808,27 @@ export class NotaryService {
     dossierNumber: string | null;
     partyId: number;
     partyName: string;
+    payerPartyId: number;
+    payerPartyName: string;
+    beneficiaryPartyId: number;
+    beneficiaryPartyName: string;
     depositKind: SdcDepositKind;
     incomingInstrumentId: number;
     incomingStatus: InstrumentStatus;
+    amountLayer: AmountLayerBadge;
     amountCentimes: Centimes;
-    status: 'pending_clearance' | 'suspended' | 'tax_verified' | 'settled';
+    status: 'pending_clearance' | 'suspended' | 'tax_verified' | 'disbursed' | 'settled';
     releaseConditionMet: boolean;
+    contractSignedAt: string | null;
+    taxRequestFiledAt: string | null;
+    taxRequestReceiptRef: string | null;
+    taxResponseAt: string | null;
+    exemptionBasis: SdcExemptionBasis | null;
+    exemptionDocRef: string | null;
+    exemptionDocDate: string | null;
+    companyRcRef: string | null;
+    companyRcDate: string | null;
+    subscribedAt: string | null;
     operatorName: string;
     createdAt: string;
     taxDoc: {
@@ -2202,6 +2841,7 @@ export class NotaryService {
     } | null;
     settlement: {
       id: number;
+      settlementBasis: SdcSettlementBasis;
       taxDebtPaidCentimes: Centimes;
       clientRefundCentimes: Centimes;
       unpaidClientDebtCentimes: Centimes;
@@ -2212,9 +2852,14 @@ export class NotaryService {
     } | null;
   }> {
     const rows = this.db.all<Record<string, unknown>>(
-      `SELECT d.*, p.full_name AS party_name, dos.dossier_number, i.status AS incoming_status
+      `SELECT d.*,
+              p_payer.full_name AS payer_party_name,
+              p_ben.full_name AS beneficiary_party_name,
+              dos.dossier_number,
+              i.status AS incoming_status
        FROM sdc_deposits d
-       JOIN parties p ON p.id = d.party_id
+       JOIN parties p_payer ON p_payer.id = COALESCE(d.payer_party_id, d.party_id)
+       JOIN parties p_ben ON p_ben.id = COALESCE(d.beneficiary_party_id, d.party_id)
        LEFT JOIN dossiers dos ON dos.id = d.dossier_id
        JOIN instruments i ON i.id = d.incoming_instrument_id
        ORDER BY d.id DESC`
@@ -2222,19 +2867,42 @@ export class NotaryService {
     return rows.map((r) => {
       const id = Number(r.id);
       const td = this.db.get<Record<string, unknown>>(`SELECT * FROM tax_clearance_docs WHERE deposit_id = ?`, [id]);
-      const st = this.db.get<Record<string, unknown>>(`SELECT * FROM sdc_settlements WHERE deposit_id = ?`, [id]);
+      const depositStatus = r.status as 'pending_clearance' | 'suspended' | 'tax_verified' | 'disbursed' | 'settled';
+      const st =
+        depositStatus === 'disbursed' || depositStatus === 'settled'
+          ? this.db.get<Record<string, unknown>>(
+              `SELECT * FROM sdc_settlements WHERE deposit_id = ? ORDER BY id DESC LIMIT 1`,
+              [id]
+            )
+          : undefined;
+      const incomingStatus = r.incoming_status as InstrumentStatus;
       return {
         id,
         dossierId: r.dossier_id ? Number(r.dossier_id) : null,
         dossierNumber: r.dossier_number ? String(r.dossier_number) : null,
         partyId: Number(r.party_id),
-        partyName: String(r.party_name),
+        partyName: String(r.payer_party_name),
+        payerPartyId: Number(r.payer_party_id ?? r.party_id),
+        payerPartyName: String(r.payer_party_name),
+        beneficiaryPartyId: Number(r.beneficiary_party_id ?? r.party_id),
+        beneficiaryPartyName: String(r.beneficiary_party_name),
         depositKind: r.deposit_kind as SdcDepositKind,
         incomingInstrumentId: Number(r.incoming_instrument_id),
-        incomingStatus: r.incoming_status as InstrumentStatus,
+        incomingStatus,
+        amountLayer: getInstrumentAmountLayerInfo('in', incomingStatus),
         amountCentimes: Number(r.amount_centimes),
-        status: r.status as 'pending_clearance' | 'suspended' | 'tax_verified' | 'settled',
+        status: r.status as 'pending_clearance' | 'suspended' | 'tax_verified' | 'disbursed' | 'settled',
         releaseConditionMet: Number(r.release_condition_met) === 1,
+        contractSignedAt: r.contract_signed_at ? String(r.contract_signed_at) : null,
+        taxRequestFiledAt: r.tax_request_filed_at ? String(r.tax_request_filed_at) : null,
+        taxRequestReceiptRef: r.tax_request_receipt_ref ? String(r.tax_request_receipt_ref) : null,
+        taxResponseAt: r.tax_response_at ? String(r.tax_response_at) : null,
+        exemptionBasis: r.exemption_basis ? (String(r.exemption_basis) as SdcExemptionBasis) : null,
+        exemptionDocRef: r.exemption_doc_ref ? String(r.exemption_doc_ref) : null,
+        exemptionDocDate: r.exemption_doc_date ? String(r.exemption_doc_date) : null,
+        companyRcRef: r.company_rc_ref ? String(r.company_rc_ref) : null,
+        companyRcDate: r.company_rc_date ? String(r.company_rc_date) : null,
+        subscribedAt: r.subscribed_at ? String(r.subscribed_at) : null,
         operatorName: String(r.operator_name),
         createdAt: String(r.created_at),
         taxDoc: td
@@ -2250,6 +2918,7 @@ export class NotaryService {
         settlement: st
           ? {
               id: Number(st.id),
+              settlementBasis: (st.settlement_basis as SdcSettlementBasis) ?? 'TAX_DOC',
               taxDebtPaidCentimes: Number(st.tax_debt_paid_centimes),
               clientRefundCentimes: Number(st.client_refund_centimes),
               unpaidClientDebtCentimes: Number(st.unpaid_client_debt_centimes),
@@ -2358,16 +3027,34 @@ export class NotaryService {
   } {
     const collected =
       this.db.get<{ s: number }>(
-        `SELECT COALESCE(SUM(amount_centimes), 0) AS s
-         FROM journal_entries
-         WHERE account_code = 'OPN' AND entry_type = 'OPN_INCOMING_CLEARED' AND dossier_id = ?`,
+        `SELECT COALESCE(SUM(j_rec.amount_centimes), 0) AS s
+         FROM journal_entries j_rec
+         JOIN instruments inst ON inst.id = j_rec.instrument_id
+         WHERE j_rec.account_code = 'OPN'
+           AND j_rec.dossier_id = ?
+           AND j_rec.entry_type = 'OPN_INCOMING_RECORDED'
+           AND j_rec.credit_account IN ('OPN_TAX_PROVISIONS', 'OPN_ART6_ADVANCES')
+           AND inst.direction = 'in'
+           AND inst.status = 'cleared'
+           AND NOT EXISTS (SELECT 1 FROM journal_entries r1 WHERE r1.reverses_entry_id = j_rec.id)
+           AND EXISTS (
+             SELECT 1 FROM journal_entries j_clr
+             WHERE j_clr.instrument_id = inst.id
+               AND j_clr.account_code = 'OPN'
+               AND j_clr.entry_type = 'OPN_INCOMING_CLEARED'
+               AND NOT EXISTS (SELECT 1 FROM journal_entries r2 WHERE r2.reverses_entry_id = j_clr.id)
+           )`,
         [dossierId]
       )?.s ?? 0;
     const refunded =
       this.db.get<{ s: number }>(
         `SELECT COALESCE(SUM(amount_centimes), 0) AS s
-         FROM journal_entries
-         WHERE account_code = 'OPN' AND entry_type = 'OPN_PROVISION_REFUND' AND dossier_id = ?`,
+         FROM instruments
+         WHERE account_code = 'OPN'
+           AND direction = 'out'
+           AND opn_role = 'OPN_PROVISION_REFUND'
+           AND dossier_id = ?
+           AND status NOT IN ('cancelled', 'rejected')`,
         [dossierId]
       )?.s ?? 0;
     return {
@@ -2379,7 +3066,12 @@ export class NotaryService {
 
   public getComplianceAttempts(limit = 150): Array<{
     id: number;
-    eventType: 'RULE_VIOLATION_BLOCKED' | 'CTRF_EXPORT_DECISION' | 'RECONCILIATION_DISCREPANCY' | 'TARIFF_CONFIG_VERIFIED';
+    eventType:
+      | 'RULE_VIOLATION_BLOCKED'
+      | 'RULE_WARNING_OVERRIDDEN'
+      | 'CTRF_EXPORT_DECISION'
+      | 'RECONCILIATION_DISCREPANCY'
+      | 'TARIFF_CONFIG_VERIFIED';
     ruleCode: string;
     accountCode: AccountCode | null;
     dossierId: number | null;
@@ -2393,6 +3085,7 @@ export class NotaryService {
         id: Number(r.id),
         eventType: r.event_type as
           | 'RULE_VIOLATION_BLOCKED'
+          | 'RULE_WARNING_OVERRIDDEN'
           | 'CTRF_EXPORT_DECISION'
           | 'RECONCILIATION_DISCREPANCY'
           | 'TARIFF_CONFIG_VERIFIED',

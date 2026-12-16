@@ -122,12 +122,14 @@ export function seedDemoOfficeDataIfEmpty(db: SqliteDb): void {
   });
 
   // Seed 1 SDC incoming cheque -> deposited -> statement matched -> cleared & suspended
+  // Unified Study §1 #1: buyer pays 1/5th price, seller (نادية قاسمي) is beneficiary of remaining balance
   const sdcIn = service.recordIncomingInstrument({
     accountCode: 'SDC',
     kind: 'bank_cheque',
     dossierId: d1,
     partyId: buyerId,
-    sdcDepositKind: 'contract_deposit',
+    beneficiaryPartyId: sellerId,
+    sdcDepositKind: 'price_fifth',
     instrumentNumber: 'BNA-550129',
     drawerBank: 'البنك الوطني الجزائري BNA',
     drawerName: 'كريم منصوري',
@@ -136,6 +138,9 @@ export function seedDemoOfficeDataIfEmpty(db: SqliteDb): void {
     amountCentimes: 50_000_000, // 500,000 DZD escrow deposit
     issueDate: '2026-12-01',
     markInHandImmediately: true,
+    contractSignedAt: '2026-11-10',
+    taxRequestFiledAt: '2026-11-15',
+    taxRequestReceiptRef: 'REQ-2026-014',
     operatorName: op,
   });
 

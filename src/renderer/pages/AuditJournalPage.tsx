@@ -105,6 +105,8 @@ export const AuditJournalPage: React.FC<AuditJournalPageProps> = ({
                 parsedDetails = null;
               }
               const action = typeof parsedDetails?.action === 'string' ? parsedDetails.action : null;
+              const overrideReason =
+                typeof parsedDetails?.overrideReason === 'string' ? parsedDetails.overrideReason : null;
               let formattedMessage: string | null =
                 typeof parsedDetails?.message === 'string' ? parsedDetails.message : null;
 
@@ -127,18 +129,48 @@ export const AuditJournalPage: React.FC<AuditJournalPageProps> = ({
                 }
               }
 
+              const isOverride = a.eventType === 'RULE_WARNING_OVERRIDDEN';
+              const isBlocked = a.eventType === 'RULE_VIOLATION_BLOCKED';
+
               return (
-                <div key={a.id} className="p-3.5 flex flex-wrap items-start justify-between gap-2">
+                <div
+                  key={a.id}
+                  className={`p-3.5 flex flex-wrap items-start justify-between gap-2 ${
+                    isOverride ? 'bg-amber-50/40' : ''
+                  }`}
+                >
                   <div className="space-y-1">
-                    <div className="font-semibold text-slate-900">
-                      <span className={a.eventType === 'RULE_VIOLATION_BLOCKED' ? 'text-red-700' : 'text-indigo-900'}>
+                    <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
+                      {a.accountCode && (
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded font-mono-num text-[10px] text-white ${
+                            a.accountCode === 'SDC' ? 'bg-teal-800' : 'bg-indigo-900'
+                          }`}
+                        >
+                          {a.accountCode}
+                        </span>
+                      )}
+                      <span
+                        className={
+                          isBlocked
+                            ? 'text-red-700'
+                            : isOverride
+                            ? 'text-amber-800'
+                            : 'text-indigo-900'
+                        }
+                      >
                         {a.eventType}
-                      </span>{' '}
-                      · <span className="font-mono-num">{a.ruleCode}</span>
-                      {a.accountCode ? ` · ${a.accountCode}` : ''}
-                      {action ? ` · ${action}` : ''}
+                      </span>
+                      <span>·</span>
+                      <span className="font-mono-num">{a.ruleCode}</span>
+                      {action ? <span>· {action}</span> : null}
                     </div>
                     <div className="text-slate-700 text-xs">{formattedMessage || a.ruleCode}</div>
+                    {overrideReason && (
+                      <div className="text-amber-900 text-xs font-medium">
+                        سبب التجاوز الموثّق: {overrideReason}
+                      </div>
+                    )}
                   </div>
                   <div className="text-slate-500 shrink-0">
                     {a.operatorName} · <span className="font-mono-num">{a.createdAt.slice(0, 10)}</span>
@@ -181,7 +213,15 @@ export const AuditJournalPage: React.FC<AuditJournalPageProps> = ({
                 entries.map((e) => (
                   <tr key={e.id}>
                     <td className="p-3 font-mono-num text-slate-500 whitespace-nowrap">{e.id}</td>
-                    <td className="p-3 font-mono-num font-bold whitespace-nowrap">{e.accountCode}</td>
+                    <td className="p-3 whitespace-nowrap">
+                      <span
+                        className={`inline-block px-1.5 py-0.5 rounded font-mono-num text-[10px] font-bold text-white ${
+                          e.accountCode === 'SDC' ? 'bg-teal-800' : 'bg-indigo-900'
+                        }`}
+                      >
+                        {e.accountCode}
+                      </span>
+                    </td>
                     <td className="p-3 font-mono-num whitespace-nowrap">{e.entryDate}</td>
                     <td className="p-3 font-mono-num text-[11px] whitespace-nowrap">{e.entryType}</td>
                     <td className="p-3 font-mono-num text-[11px]">

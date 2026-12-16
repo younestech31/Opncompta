@@ -131,7 +131,7 @@ describe('Tariffs & Progressive Fees (Decree 08-243)', () => {
     expect(quote.warningConfigTodos.length).toBe(4);
     expect(quote.canFinalizeReceipt).toBe(true);
 
-    // If paidByCash = true while cashCeilingIsConfigTodo = true, final must block!
+    // Unified Study §7: 100,000 DZD cash ceiling is an advisory warning only — does not block final receipt
     const cashQuote = calculateDossierQuote({
       tariff: t,
       officeAssujettiTva: true,
@@ -141,7 +141,8 @@ describe('Tariffs & Progressive Fees (Decree 08-243)', () => {
       clientDisbursementsCentimes: 0,
       paidByCash: true,
     });
-    expect(cashQuote.canFinalizeReceipt).toBe(false);
-    expect(cashQuote.blockingConfigTodos).toContain('cash_ceiling_centimes');
+    expect(cashQuote.canFinalizeReceipt).toBe(true);
+    expect(cashQuote.warningConfigTodos.length).toBe(5);
+    expect(cashQuote.warningConfigTodos).toContain('cash_ceiling_centimes');
   });
 });

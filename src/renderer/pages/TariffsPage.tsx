@@ -92,10 +92,10 @@ export const TariffsPage: React.FC<TariffsPageProps> = ({
     },
     {
       field: 'cash_ceiling_is_config_todo',
-      label: 'سقف الدفع النقدي على OPN (بالسنتيم)',
+      label: 'سقف التنبيه النقدي الاستئناسي (بالسنتيم)',
       value: tariff.cashCeilingCentimes,
       todo: tariff.cashCeilingIsConfigTodo,
-      impact: 'يمنع الوصل النهائي عند الدفع نقداً فقط',
+      impact: 'تحذير استئناسي عند تجاوز 100,000 دج — لا يمنع الوصل النهائي',
     },
     {
       field: 'registration_deadline_is_config_todo',

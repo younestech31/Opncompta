@@ -25,8 +25,21 @@ export class SqliteWasmAdapter implements SqliteDb {
     });
     const store = new IndexedDbSnapshotStore();
     const saved = await store.load();
-    const db = saved ? new SQL.Database(saved) : new SQL.Database();
-    const adapter = new SqliteWasmAdapter(db, store, saved);
+    let db = saved ? new SQL.Database(saved) : new SQL.Database();
+    let adapter = new SqliteWasmAdapter(db, store, saved);
+    if (saved) {
+      try {
+        const cols = adapter.all<{ name: string }>('PRAGMA table_info(sdc_deposits)');
+        const hasPayer = cols.some((c) => c.name === 'payer_party_id');
+        if (cols.length > 0 && !hasPayer) {
+          db.close();
+          db = new SQL.Database();
+          adapter = new SqliteWasmAdapter(db, store, saved);
+        }
+      } catch {
+        // Ignore and rebuild schema below
+      }
+    }
     adapter.exec(MIGRATION_0001_SQL);
     adapter.exec(MIGRATION_0002_SQL);
     await adapter.flushPersistence();

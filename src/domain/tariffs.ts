@@ -206,7 +206,7 @@ export function calculateDossierQuote(input: DossierQuoteInput): DossierQuoteRes
   }
 
   if (input.paidByCash && input.tariff.cashCeilingIsConfigTodo) {
-    blockingConfigTodos.push('cash_ceiling_centimes');
+    warningConfigTodos.push('cash_ceiling_centimes');
   }
 
   const applicableTaxRules = input.tariff.taxRules.filter((r) => r.taxProfile === input.taxProfile);

@@ -3,7 +3,6 @@
 -- ============================================================================
 
 -- Rule: Append-only journal (Law 06-02 art. 39, Sec. 10, 12.2 #12)
--- Test: src/domain/__tests__/section11Rules.test.ts
 CREATE TRIGGER IF NOT EXISTS trg_journal_no_update
 BEFORE UPDATE ON journal_entries
 BEGIN
@@ -17,7 +16,6 @@ BEGIN
 END;
 
 -- Rule: Immutable cheque lifecycle audit log (Decision 8, Sec. 6.6)
--- Test: src/domain/__tests__/instruments.test.ts
 CREATE TRIGGER IF NOT EXISTS trg_instrument_events_no_update
 BEFORE UPDATE ON instrument_events
 BEGIN
@@ -31,7 +29,6 @@ BEGIN
 END;
 
 -- Rule: Immutable violation & compliance log (Law 06-02 art. 42, Sec. 11)
--- Test: src/domain/__tests__/section11Rules.test.ts
 CREATE TRIGGER IF NOT EXISTS trg_compliance_no_update
 BEFORE UPDATE ON compliance_attempts
 BEGIN
@@ -45,7 +42,6 @@ BEGIN
 END;
 
 -- Rule: Immutable Gazette verification records (Decision 6)
--- Test: src/domain/__tests__/tariffs.test.ts
 CREATE TRIGGER IF NOT EXISTS trg_tariff_verif_no_update
 BEFORE UPDATE ON tariff_verifications
 BEGIN
@@ -58,8 +54,7 @@ BEGIN
   SELECT RAISE(ABORT, 'ERR_IMMUTABLE_TARIFF_VERIFICATION');
 END;
 
--- Rule: Rejected/cancelled cheques are never deleted (Sec. 6.3, Sec. 11)
--- Test: src/domain/__tests__/section11Rules.test.ts
+-- Rule: Rejected/cancelled instruments are never deleted (Sec. 6.3, Sec. 11, Unified Study §3 #6)
 CREATE TRIGGER IF NOT EXISTS trg_instruments_no_delete
 BEFORE DELETE ON instruments
 BEGIN
@@ -67,7 +62,6 @@ BEGIN
 END;
 
 -- Rule: Immutable tax-status verification documents (Sec. 3.2)
--- Test: src/domain/__tests__/sdcSettlement.test.ts
 CREATE TRIGGER IF NOT EXISTS trg_tax_clearance_no_update
 BEFORE UPDATE ON tax_clearance_docs
 BEGIN
@@ -81,7 +75,6 @@ BEGIN
 END;
 
 -- Rule: Immutable SDC settlements (Sec. 3.2, 6.5)
--- Test: src/domain/__tests__/sdcSettlement.test.ts
 CREATE TRIGGER IF NOT EXISTS trg_sdc_settlements_no_update
 BEFORE UPDATE ON sdc_settlements
 BEGIN
@@ -94,8 +87,7 @@ BEGIN
   SELECT RAISE(ABORT, 'ERR_IMMUTABLE_SDC_SETTLEMENT');
 END;
 
--- Rule: Both SDC & OPN certificates + cheque books required; entry_type isolated per account (Sec. 3.1, 3.6, Decision 1)
--- Test: src/domain/__tests__/section11Rules.test.ts
+-- Rule: Both SDC & OPN certificates + cheque books required; entry_type isolated per account
 CREATE TRIGGER IF NOT EXISTS trg_journal_insert_guard
 BEFORE INSERT ON journal_entries
 BEGIN
@@ -117,8 +109,7 @@ BEGIN
   END;
 END;
 
--- Rule: Cheque book serial ranges cannot overlap within the same account (Sec. 3.1, 6.6)
--- Test: src/domain/__tests__/instruments.test.ts
+-- Rule: Cheque book serial ranges cannot overlap within the same account
 CREATE TRIGGER IF NOT EXISTS trg_cheque_book_no_overlap
 BEFORE INSERT ON cheque_books
 BEGIN
@@ -132,16 +123,14 @@ BEGIN
   END;
 END;
 
--- Rule: Cheque book series and account are immutable once registered (Sec. 3.1, 12.2 #8)
--- Test: src/domain/__tests__/instruments.test.ts
+-- Rule: Cheque book series and account are immutable once registered
 CREATE TRIGGER IF NOT EXISTS trg_cheque_book_no_edit_series
 BEFORE UPDATE OF account_code, series_from, series_to ON cheque_books
 BEGIN
   SELECT RAISE(ABORT, 'ERR_CHEQUE_BOOK_SERIES_IMMUTABLE');
 END;
 
--- Rule: Instruments setup, cash bans/ceiling, gap-free stubs, deficit freeze, OPN refund cap, SDC 2-cheque gate
--- Test: src/domain/__tests__/instruments.test.ts & sdcSettlement.test.ts & section11Rules.test.ts
+-- Rule: Instruments setup, Art. 207 cash bans, gap-free stubs, deficit freeze, cleared-only OPN refund cap, SDC gate
 CREATE TRIGGER IF NOT EXISTS trg_instrument_insert_guard
 BEFORE INSERT ON instruments
 BEGIN
@@ -152,18 +141,12 @@ BEGIN
       THEN RAISE(ABORT, 'ERR_BOTH_CHEQUE_BOOKS_REQUIRED')
   END;
 
+  -- Finance Law 2025 Art. 207 + Treasury Instruction 1 (Jan 7, 2025): zero-ceiling hard ban on cash in real estate & vehicle sales
   SELECT CASE
     WHEN NEW.kind = 'cash'
      AND NEW.dossier_id IS NOT NULL
      AND (SELECT dossier_type FROM dossiers WHERE id = NEW.dossier_id) IN ('vente_ancien', 'vente_vehicule', 'vefa')
       THEN RAISE(ABORT, 'ERR_CASH_BANNED_ON_DOSSIER_TYPE')
-    WHEN NEW.kind = 'cash'
-     AND NEW.account_code = 'OPN'
-     AND NEW.amount_centimes > COALESCE(
-           (SELECT cash_ceiling_centimes FROM tariff_versions WHERE id = (SELECT active_tariff_version_id FROM office_config WHERE id = 1)),
-           0
-         )
-      THEN RAISE(ABORT, 'ERR_CASH_EXCEEDS_FINANCE_LAW_CEILING')
   END;
 
   SELECT CASE
@@ -185,28 +168,47 @@ BEGIN
       THEN RAISE(ABORT, 'ERR_OPN_DEFICIT_EXPENSE_FROZEN')
   END;
 
-  -- Fix 10: OPN_PROVISION_REFUND capped at cleared OPN provisions collected for the dossier
+  -- Critical Bug Fix (§1 #2): OPN_PROVISION_REFUND capped strictly at CLEARED & NON-REVERSED OPN provisions collected for that dossier
   SELECT CASE
     WHEN NEW.account_code = 'OPN' AND NEW.direction = 'out' AND NEW.opn_role = 'OPN_PROVISION_REFUND' AND (
       COALESCE((
         SELECT SUM(amount_centimes) FROM instruments
         WHERE account_code = 'OPN' AND direction = 'out' AND opn_role = 'OPN_PROVISION_REFUND'
-          AND dossier_id = NEW.dossier_id AND status != 'cancelled'
+          AND dossier_id = NEW.dossier_id AND status NOT IN ('cancelled', 'rejected')
       ), 0) + NEW.amount_centimes
       >
       COALESCE((
-        SELECT SUM(CASE WHEN credit_account IN ('OPN_TAX_PROVISIONS', 'OPN_ART6_ADVANCES') THEN amount_centimes ELSE 0 END)
-             - SUM(CASE WHEN debit_account IN ('OPN_TAX_PROVISIONS', 'OPN_ART6_ADVANCES')
-                         AND entry_type = 'REVERSAL' THEN amount_centimes ELSE 0 END)
-        FROM journal_entries
-        WHERE account_code = 'OPN' AND dossier_id = NEW.dossier_id
+        SELECT SUM(j_rec.amount_centimes)
+        FROM journal_entries j_rec
+        JOIN instruments inst ON inst.id = j_rec.instrument_id
+        WHERE j_rec.account_code = 'OPN'
+          AND j_rec.dossier_id = NEW.dossier_id
+          AND j_rec.entry_type = 'OPN_INCOMING_RECORDED'
+          AND j_rec.credit_account IN ('OPN_TAX_PROVISIONS', 'OPN_ART6_ADVANCES')
+          AND inst.direction = 'in'
+          AND inst.status = 'cleared'
+          AND NOT EXISTS (SELECT 1 FROM journal_entries r1 WHERE r1.reverses_entry_id = j_rec.id)
+          AND EXISTS (
+            SELECT 1 FROM journal_entries j_clr
+            WHERE j_clr.instrument_id = inst.id
+              AND j_clr.account_code = 'OPN'
+              AND j_clr.entry_type = 'OPN_INCOMING_CLEARED'
+              AND NOT EXISTS (SELECT 1 FROM journal_entries r2 WHERE r2.reverses_entry_id = j_clr.id)
+          )
       ), 0)
     ) THEN RAISE(ABORT, 'ERR_OPN_REFUND_EXCEEDS_CLEARED_DOSSIER_PROVISIONS')
   END;
 
+  -- SDC outgoing disbursement gates (§5 & §6)
   SELECT CASE
     WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND (
-      (SELECT status FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) != 'tax_verified'
+      (SELECT deposit_kind FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) = 'arrhes'
+    ) THEN RAISE(ABORT, 'ERR_SDC_ARRHES_DISBURSEMENT_DISABLED')
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND (
+      (SELECT deposit_kind FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) = 'loan_deposit'
+    ) THEN RAISE(ABORT, 'ERR_SDC_LOAN_DEPOSIT_LOCKED')
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND (
+      (SELECT status FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) NOT IN ('tax_verified', 'suspended')
       OR (SELECT release_condition_met FROM sdc_deposits WHERE id = NEW.sdc_deposit_id) != 1
       OR (SELECT status FROM instruments WHERE id = (SELECT incoming_instrument_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)) != 'cleared'
       OR (SELECT posted_entry_id FROM instruments WHERE id = (SELECT incoming_instrument_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)) IS NULL
@@ -215,7 +217,8 @@ BEGIN
 
   SELECT CASE
     WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role = 'TAX_DEBT' AND (
-      (SELECT has_debt FROM tax_clearance_docs WHERE id = NEW.tax_clearance_doc_id) != 1
+      NEW.tax_clearance_doc_id IS NULL
+      OR (SELECT has_debt FROM tax_clearance_docs WHERE id = NEW.tax_clearance_doc_id) != 1
       OR NEW.payee_name != (SELECT tax_office_name FROM tax_clearance_docs WHERE id = NEW.tax_clearance_doc_id)
       OR NEW.amount_centimes != MIN(
            (SELECT amount_centimes FROM sdc_deposits WHERE id = NEW.sdc_deposit_id),
@@ -223,28 +226,39 @@ BEGIN
          )
       OR EXISTS (
         SELECT 1 FROM instruments
-        WHERE sdc_deposit_id = NEW.sdc_deposit_id AND sdc_role = 'TAX_DEBT' AND status != 'cancelled'
+        WHERE sdc_deposit_id = NEW.sdc_deposit_id AND sdc_role = 'TAX_DEBT' AND status NOT IN ('cancelled', 'rejected')
       )
     ) THEN RAISE(ABORT, 'ERR_SDC_TAX_CHEQUE_INVALID')
 
-    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role = 'CLIENT_REFUND' AND (
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role = 'CLIENT_REFUND' AND NEW.tax_clearance_doc_id IS NOT NULL AND (
       (SELECT amount_centimes FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)
         <= (SELECT verified_debt_centimes FROM tax_clearance_docs WHERE id = NEW.tax_clearance_doc_id)
-      OR NEW.payee_name != (SELECT full_name FROM parties WHERE id = (SELECT party_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id))
+      OR NEW.payee_name != (SELECT full_name FROM parties WHERE id = (SELECT beneficiary_party_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id))
       OR NEW.amount_centimes != (
            (SELECT amount_centimes FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)
            - (SELECT verified_debt_centimes FROM tax_clearance_docs WHERE id = NEW.tax_clearance_doc_id)
          )
       OR EXISTS (
         SELECT 1 FROM instruments
-        WHERE sdc_deposit_id = NEW.sdc_deposit_id AND sdc_role = 'CLIENT_REFUND' AND status != 'cancelled'
+        WHERE sdc_deposit_id = NEW.sdc_deposit_id AND sdc_role = 'CLIENT_REFUND' AND status NOT IN ('cancelled', 'rejected')
+      )
+    ) THEN RAISE(ABORT, 'ERR_SDC_REFUND_CHEQUE_INVALID')
+
+    WHEN NEW.account_code = 'SDC' AND NEW.direction = 'out' AND NEW.sdc_role = 'CLIENT_REFUND' AND NEW.tax_clearance_doc_id IS NULL AND (
+      NEW.amount_centimes != (SELECT amount_centimes FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)
+      OR NEW.payee_name NOT IN (
+           (SELECT full_name FROM parties WHERE id = (SELECT beneficiary_party_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id)),
+           (SELECT full_name FROM parties WHERE id = (SELECT payer_party_id FROM sdc_deposits WHERE id = NEW.sdc_deposit_id))
+         )
+      OR EXISTS (
+        SELECT 1 FROM instruments
+        WHERE sdc_deposit_id = NEW.sdc_deposit_id AND sdc_role = 'CLIENT_REFUND' AND status NOT IN ('cancelled', 'rejected')
       )
     ) THEN RAISE(ABORT, 'ERR_SDC_REFUND_CHEQUE_INVALID')
   END;
 END;
 
--- Rule: Advance cheque book stub cursor & auto-mark exhausted (Sec. 3.1, 6.6)
--- Test: src/domain/__tests__/instruments.test.ts
+-- Rule: Advance cheque book stub cursor & auto-mark exhausted
 CREATE TRIGGER IF NOT EXISTS trg_instrument_advance_book
 AFTER INSERT ON instruments
 WHEN NEW.direction = 'out' AND NEW.book_id IS NOT NULL
@@ -255,8 +269,7 @@ BEGIN
   WHERE id = NEW.book_id;
 END;
 
--- Rule: Instrument core fields immutable; terminal states locked; cleared requires statement match + posted entry (Sec. 6.3, 6.6, 12.2 #3)
--- Test: src/domain/__tests__/instruments.test.ts
+-- Rule: Instrument core fields immutable; terminal states locked; cleared requires statement match + posted entry
 CREATE TRIGGER IF NOT EXISTS trg_instrument_update_guard
 BEFORE UPDATE ON instruments
 BEGIN
@@ -267,7 +280,11 @@ BEGIN
       OR NEW.amount_centimes != OLD.amount_centimes
       OR COALESCE(NEW.book_id, -1) != COALESCE(OLD.book_id, -1)
       OR COALESCE(NEW.cheque_number_int, -1) != COALESCE(OLD.cheque_number_int, -1)
-      OR (OLD.posted_entry_id IS NOT NULL AND NEW.posted_entry_id != OLD.posted_entry_id AND NOT (OLD.direction = 'in' AND OLD.status != 'cleared' AND NEW.status = 'cleared'))
+      OR (
+        OLD.posted_entry_id IS NOT NULL
+        AND NEW.posted_entry_id != OLD.posted_entry_id
+        AND NOT (OLD.direction = 'in' AND OLD.status != 'cleared' AND NEW.status IN ('cleared', 'deposited'))
+      )
       THEN RAISE(ABORT, 'ERR_INSTRUMENT_CORE_FIELDS_IMMUTABLE')
     WHEN OLD.status IN ('cleared', 'cancelled')
       THEN RAISE(ABORT, 'ERR_INSTRUMENT_TERMINAL_STATUS_IMMUTABLE')
@@ -284,8 +301,7 @@ BEGIN
   END;
 END;
 
--- Rule: SDC deposit must bind to an incoming SDC instrument of equal amount (Sec. 3.2, 4.1)
--- Test: src/domain/__tests__/sdcSettlement.test.ts
+-- Rule: SDC deposit must bind to an incoming SDC instrument of equal amount
 CREATE TRIGGER IF NOT EXISTS trg_sdc_deposit_insert_guard
 BEFORE INSERT ON sdc_deposits
 BEGIN
@@ -298,8 +314,7 @@ BEGIN
   END;
 END;
 
--- Rule: SDC deposit cannot become suspended without a cleared incoming instrument and matched SDC statement line (Sec. 3.2, 6.3)
--- Test: src/domain/__tests__/sdcSettlement.test.ts
+-- Rule: SDC deposit state guard (cannot suspend before statement match; cannot settle before outgoing clearing)
 CREATE TRIGGER IF NOT EXISTS trg_sdc_deposit_update_guard
 BEFORE UPDATE OF status ON sdc_deposits
 BEGIN
@@ -308,11 +323,17 @@ BEGIN
       NEW.matched_statement_line_id IS NULL
       OR (SELECT status FROM instruments WHERE id = NEW.incoming_instrument_id) != 'cleared'
     ) THEN RAISE(ABORT, 'ERR_DEPOSIT_SUSPENDED_REQUIRES_CLEARED_STATEMENT_MATCH')
+    WHEN NEW.status = 'settled' AND (
+      NOT EXISTS (SELECT 1 FROM sdc_settlements WHERE deposit_id = NEW.id)
+      OR EXISTS (
+        SELECT 1 FROM instruments
+        WHERE sdc_deposit_id = NEW.id AND direction = 'out' AND status NOT IN ('cleared', 'cancelled')
+      )
+    ) THEN RAISE(ABORT, 'ERR_DEPOSIT_SETTLED_REQUIRES_CLEARED_OUTGOING')
   END;
 END;
 
--- Rule: Tax-status document requires a cleared, suspended SDC deposit (Sec. 3.2)
--- Test: src/domain/__tests__/sdcSettlement.test.ts
+-- Rule: Tax-status document requires a cleared, suspended SDC deposit
 CREATE TRIGGER IF NOT EXISTS trg_tax_clearance_insert_guard
 BEFORE INSERT ON tax_clearance_docs
 BEGIN
@@ -325,16 +346,15 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_tax_clearance_mark_verified
 AFTER INSERT ON tax_clearance_docs
 BEGIN
-  UPDATE sdc_deposits SET status = 'tax_verified' WHERE id = NEW.deposit_id;
+  UPDATE sdc_deposits SET status = 'tax_verified', tax_response_at = NEW.issued_date WHERE id = NEW.deposit_id;
 END;
 
--- Rule: SDC settlement requires tax_verified deposit and matching SDC cheques (Sec. 3.2, 4 cases)
--- Test: src/domain/__tests__/sdcSettlement.test.ts
+-- Rule: SDC settlement requires disburseable deposit and matching SDC cheques/transfers
 CREATE TRIGGER IF NOT EXISTS trg_sdc_settlement_insert_guard
 BEFORE INSERT ON sdc_settlements
 BEGIN
   SELECT CASE
-    WHEN (SELECT status FROM sdc_deposits WHERE id = NEW.deposit_id) != 'tax_verified'
+    WHEN (SELECT status FROM sdc_deposits WHERE id = NEW.deposit_id) NOT IN ('tax_verified', 'suspended')
       THEN RAISE(ABORT, 'ERR_SETTLEMENT_DEPOSIT_NOT_TAX_VERIFIED')
     WHEN NEW.tax_cheque_id IS NOT NULL AND (
       (SELECT account_code FROM instruments WHERE id = NEW.tax_cheque_id) != 'SDC'
@@ -349,14 +369,14 @@ BEGIN
   END;
 END;
 
+-- Unified Study §10 (Line 156): Move deposit to 'disbursed' on issuance; 'settled' only after debit clearance!
 CREATE TRIGGER IF NOT EXISTS trg_sdc_settlement_close_deposit
 AFTER INSERT ON sdc_settlements
 BEGIN
-  UPDATE sdc_deposits SET status = 'settled' WHERE id = NEW.deposit_id;
+  UPDATE sdc_deposits SET status = 'disbursed' WHERE id = NEW.deposit_id;
 END;
 
--- Rule: Statement line matches at most once (Sec. 3.7, 12.2 #9)
--- Test: src/domain/__tests__/section11Rules.test.ts
+-- Rule: Statement line matches at most once
 CREATE TRIGGER IF NOT EXISTS trg_statement_line_match_guard
 BEFORE UPDATE OF matched_journal_entry_id ON treasury_statement_lines
 BEGIN
@@ -366,8 +386,7 @@ BEGIN
   END;
 END;
 
--- Rule: Unallocated SDC pool accepts only unmatched SDC credits (Sec. 3.8, 12.2 #10)
--- Test: src/domain/__tests__/section11Rules.test.ts
+-- Rule: Unallocated SDC pool accepts only unmatched SDC credits
 CREATE TRIGGER IF NOT EXISTS trg_unallocated_sdc_guard
 BEFORE INSERT ON unallocated_sdc_items
 BEGIN
@@ -390,8 +409,7 @@ BEGIN
   END;
 END;
 
--- Rule: Clearing any CONFIG_TODO flag requires Gazette ref, verifier, timestamp & TARIFF_CONFIG_VERIFIED log (Decision 6)
--- Test: src/domain/__tests__/tariffs.test.ts
+-- Rule: Clearing any CONFIG_TODO flag requires Gazette ref, verifier, timestamp & TARIFF_CONFIG_VERIFIED log
 CREATE TRIGGER IF NOT EXISTS trg_tariff_versions_verify_todo
 BEFORE UPDATE ON tariff_versions
 BEGIN
@@ -470,8 +488,8 @@ BEGIN
   END;
 END;
 
--- Rule: Final receipts blocked only when values actually used by the receipt have CONFIG_TODO=1 (Decision 6)
--- Test: src/domain/__tests__/tariffs.test.ts
+-- Rule: Final receipts blocked only when rates/brackets/TVA used by receipt have CONFIG_TODO=1
+-- Per Unified Study §7 [قرار]: cash_ceiling_is_config_todo is warning-only and does NOT freeze final receipts!
 CREATE TRIGGER IF NOT EXISTS trg_opn_receipt_insert_guard
 BEFORE INSERT ON opn_receipts
 WHEN NEW.receipt_status = 'final'
@@ -480,9 +498,6 @@ BEGIN
     WHEN NEW.uses_tva = 1
      AND (SELECT tva_is_config_todo FROM tariff_versions WHERE id = NEW.tariff_version_id) = 1
       THEN RAISE(ABORT, 'ERR_RECEIPT_FINAL_BLOCKED_BY_TVA_CONFIG_TODO')
-    WHEN NEW.uses_cash = 1
-     AND (SELECT cash_ceiling_is_config_todo FROM tariff_versions WHERE id = NEW.tariff_version_id) = 1
-      THEN RAISE(ABORT, 'ERR_RECEIPT_FINAL_BLOCKED_BY_CASH_CONFIG_TODO')
     WHEN NEW.used_fee_bracket_act_type IS NOT NULL AND (
       (SELECT fee_brackets_is_config_todo FROM tariff_versions WHERE id = NEW.tariff_version_id) = 1
       OR EXISTS (
@@ -503,7 +518,6 @@ BEGIN
   SELECT CASE
     WHEN NEW.receipt_status = 'final' AND (
       (NEW.uses_tva = 1 AND (SELECT tva_is_config_todo FROM tariff_versions WHERE id = NEW.tariff_version_id) = 1)
-      OR (NEW.uses_cash = 1 AND (SELECT cash_ceiling_is_config_todo FROM tariff_versions WHERE id = NEW.tariff_version_id) = 1)
       OR (NEW.used_fee_bracket_act_type IS NOT NULL AND (
            (SELECT fee_brackets_is_config_todo FROM tariff_versions WHERE id = NEW.tariff_version_id) = 1
            OR EXISTS (
@@ -540,8 +554,7 @@ BEGIN
   END;
 END;
 
--- Rule: Dossier cannot close while any SDC deposit is unsettled or any release condition is unmet (Sec. 12.2 #4, #7)
--- Test: src/domain/__tests__/section11Rules.test.ts
+-- Rule: Dossier cannot close while any SDC deposit is unsettled or any release condition is unmet
 CREATE TRIGGER IF NOT EXISTS trg_dossier_close_guard
 BEFORE UPDATE OF status ON dossiers
 WHEN NEW.status = 'closed'

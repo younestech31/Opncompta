@@ -3,19 +3,56 @@ import { assertPositiveCentimes, Centimes } from './money';
 import { DossierType } from './dossiers';
 
 /**
- * مسار حسابي الخزينة (الأقسام 1–4 — القاعدة الآمرة):
- * - SDC: يستقبل ودائع الزبائن (صك/تحويل فقط) ولا يصرف منه إلا صكان بعد الوثيقة الجبائية:
- *   `TAX_DEBT` (قباضة الضرائب) و `CLIENT_REFUND` (رد الباقي للزبون).
- * - OPN: يستقبل مباشرة وبصك/تحويل مستقل (دون أي جسر من SDC) كلاً من:
+ * مسار حسابي الخزينة (الأقسام 1–4 + الدراسة الموحدة 16 ديسمبر 2026):
+ * - SDC: يستقبل ودائع الزبائن (صك، تحويل، دفع إلكتروني، أو نقد خارج منع المادة 207).
+ *   ولا يصرف منه إلا حسب نوع الوديعة وبوابتها القانونية (`TAX_DEBT` و `CLIENT_REFUND`).
+ * - OPN: يستقبل مباشرة وبأداة مستقلة (دون أي جسر من SDC) كلاً من:
  *   مؤونات التسجيل والإشهار (`OPN_TAX_PROVISIONS`)، تسبيقات المادة 6 (`OPN_ART6_ADVANCES`)،
  *   والأتعاب + TVA (`OPN_FEES_EARNED`). ويصرف منه رسوم التسجيل (`REGISTRATION_TAX`)،
- *   الإشهار (`PUBLICITY_FEE`)، مصاريف المكتب (`OFFICE_EXPENSE`)، ورد فائض مؤونة/تسبيق OPN (`OPN_PROVISION_REFUND`).
+ *   الإشهار (`PUBLICITY_FEE`)، مصاريف المكتب (`OFFICE_EXPENSE`)، ورد فائض مؤونة/تسبيق OPN المرصود (`OPN_PROVISION_REFUND`).
  */
 export type InstrumentDirection = 'in' | 'out';
-export type InstrumentKind = 'bank_cheque' | 'personal_cheque' | 'transfer' | 'cash' | 'other';
+export type InstrumentKind = 'bank_cheque' | 'personal_cheque' | 'transfer' | 'electronic' | 'cash';
 export type SdcOutgoingRole = 'TAX_DEBT' | 'CLIENT_REFUND';
 export type OpnOutgoingRole = 'REGISTRATION_TAX' | 'PUBLICITY_FEE' | 'OFFICE_EXPENSE' | 'OPN_PROVISION_REFUND';
 export type OpnIntakeTarget = 'OPN_TAX_PROVISIONS' | 'OPN_ART6_ADVANCES' | 'OPN_FEES_EARNED';
+
+export type AmountLayer = 'in_office' | 'in_transit' | 'cleared' | 'statement_only';
+
+export interface AmountLayerBadge {
+  layer: AmountLayer;
+  labelAr: string;
+}
+
+export function getInstrumentAmountLayerInfo(
+  direction: InstrumentDirection,
+  status: InstrumentStatus
+): AmountLayerBadge {
+  if (status === 'cleared') {
+    return { layer: 'cleared', labelAr: 'مرصود' };
+  }
+  if (direction === 'out') {
+    if (status === 'cancelled' || status === 'rejected' || status === 'opposed') {
+      return { layer: 'in_office', labelAr: 'ملغى / مرفوض' };
+    }
+    return { layer: 'in_transit', labelAr: 'لم يُخصم' };
+  }
+  if (status === 'deposited' || status === 'clearing') {
+    return { layer: 'in_transit', labelAr: 'على جدول الإرسال' };
+  }
+  if (status === 'rejected' || status === 'cancelled' || status === 'opposed') {
+    return { layer: 'in_office', labelAr: 'مرفوض / ملغى' };
+  }
+  return { layer: 'in_office', labelAr: 'في المكتب' };
+}
+
+export function isChequeKind(kind: InstrumentKind): boolean {
+  return kind === 'bank_cheque' || kind === 'personal_cheque';
+}
+
+export function isDirectStatementKind(kind: InstrumentKind): boolean {
+  return kind === 'transfer' || kind === 'electronic';
+}
 
 export function formatOpnIntakeNote(target: OpnIntakeTarget, opnReceiptRef?: string | null): string {
   const cleanRef = opnReceiptRef?.trim();
@@ -38,6 +75,7 @@ export function parseOpnIntakeNote(actionNote?: string | null): {
     opnReceiptRef: receiptMatch ? receiptMatch[1] : null,
   };
 }
+
 export type InstrumentStatus =
   | 'recorded'
   | 'in_hand'
@@ -49,19 +87,68 @@ export type InstrumentStatus =
   | 'opposed';
 export type OriginZone = 'DZ' | 'MED_EU' | 'OTHER';
 
+export interface IncomingWarning {
+  ruleCode: string;
+  messageAr: string;
+}
+
 export interface IncomingInstrumentInput {
   accountCode: AccountCode;
   kind: InstrumentKind;
   dossierId?: number | null;
   dossierType?: DossierType | null;
+  sdcDepositKind?: string | null;
   amountCentimes: Centimes;
   isMixedDepositAndFee?: boolean;
   isForeignCurrency?: boolean;
   isEndorsedToThirdParty?: boolean;
   cashCeilingCentimes: Centimes;
+  overrideReason?: string | null;
 }
 
-export function validateIncomingInstrument(input: IncomingInstrumentInput): void {
+export function evaluateIncomingCashWarnings(input: {
+  accountCode: AccountCode;
+  kind: InstrumentKind;
+  dossierType?: DossierType | null;
+  sdcDepositKind?: string | null;
+  amountCentimes: Centimes;
+  cashCeilingCentimes: Centimes;
+}): IncomingWarning[] {
+  if (input.kind !== 'cash') return [];
+  const warnings: IncomingWarning[] = [];
+
+  if (
+    input.dossierType === 'promesse' ||
+    input.dossierType === 'reservation' ||
+    input.sdcDepositKind === 'arrhes'
+  ) {
+    warnings.push({
+      ruleCode: 'WARN_CASH_PROMESSE_OR_RESERVATION',
+      messageAr:
+        'تنبيه [تأكيد]: الدفع نقداً في الوعد بالبيع أو حفظ الحق قد يدخل في منع المادة 207 (ق.م 2025)؛ يلزم توثيق سبب كتابي.',
+    });
+  }
+
+  if (input.amountCentimes > input.cashCeilingCentimes) {
+    warnings.push({
+      ruleCode: 'WARN_CASH_EXCEEDS_SOFT_CEILING',
+      messageAr:
+        'تنبيه [قرار]: المبلغ النقدي يتجاوز سقف 100,000 دج الاستئناسي؛ مسموح بتحذير وسبب مكتوب.',
+    });
+  }
+
+  if (input.accountCode === 'SDC') {
+    warnings.push({
+      ruleCode: 'WARN_SDC_CASH_REQUIRES_DEPOSIT_SLIP',
+      messageAr:
+        'تنبيه النقد على SDC: يتطلب وصل إيداع نقدي إلى رقم SDC ثم مطابقة سطر الكشف قبل اعتباره مرصوداً.',
+    });
+  }
+
+  return warnings;
+}
+
+export function validateIncomingInstrument(input: IncomingInstrumentInput): { warnings: IncomingWarning[] } {
   assertPositiveCentimes(input.amountCentimes, 'amountCentimes');
 
   if (input.isForeignCurrency) {
@@ -70,7 +157,7 @@ export function validateIncomingInstrument(input: IncomingInstrumentInput): void
       input.accountCode,
       input.dossierId ?? null,
       {},
-      'العملة المعتمدة هي الدينار الجزائري فقط؛ يُمنع إيداع صك بعملة أجنبية.'
+      'العملة المعتمدة هي الدينار الجزائري فقط؛ يُمنع إيداع صك أو أداة بعملة أجنبية.'
     );
   }
 
@@ -90,52 +177,50 @@ export function validateIncomingInstrument(input: IncomingInstrumentInput): void
       input.accountCode,
       input.dossierId ?? null,
       { accountCode: input.accountCode },
-      'يُرفض الصك الذي يجمع بين وديعة SDC ورسوم/أتعاب OPN؛ يُطلب صكان منفصلان.'
+      'يُرفض الصك أو التحويل الذي يجمع بين وديعة SDC ورسوم/أتعاب OPN؛ تُطلب أداتان منفصلتان.'
     );
   }
 
   if (input.kind === 'cash') {
-    if (input.accountCode === 'SDC') {
-      throw new DomainComplianceError(
-        'ERR_CASH_FORBIDDEN_ON_SDC',
-        'SDC',
-        input.dossierId ?? null,
-        { amountCentimes: input.amountCentimes },
-        'ممنوع قبض النقد على حساب الودائع SDC (القانون 06-02 وقانون المالية 2025).'
-      );
-    }
+    // Finance Law 2025 Art. 207 + Treasury Instruction 1 (Jan 7, 2025): hard statutory ban
     if (
       input.dossierType === 'vente_ancien' ||
       input.dossierType === 'vente_vehicule' ||
-      input.dossierType === 'vefa'
+      input.dossierType === 'vefa' ||
+      input.sdcDepositKind === 'price_fifth'
     ) {
       throw new DomainComplianceError(
         'ERR_CASH_BANNED_ON_DOSSIER_TYPE',
         input.accountCode,
         input.dossierId ?? null,
-        { dossierType: input.dossierType },
-        'الدفع نقداً ممنوع قانوناً في بيوع العقارات والمركبات والبيع على التصاميم (قانون المالية 2025).'
+        { dossierType: input.dossierType ?? null, sdcDepositKind: input.sdcDepositKind ?? null },
+        'الدفع نقداً ممنوع قانوناً في المعاملات العقارية وبيوع المركبات والبيع على التصاميم (المادة 207 ق.م 2025).'
       );
     }
-    if (input.amountCentimes > input.cashCeilingCentimes) {
+
+    const warnings = evaluateIncomingCashWarnings(input);
+    if (warnings.length > 0 && (!input.overrideReason || !input.overrideReason.trim())) {
       throw new DomainComplianceError(
-        'ERR_CASH_EXCEEDS_FINANCE_LAW_CEILING',
+        'ERR_CASH_WARNING_REQUIRES_OVERRIDE_REASON',
         input.accountCode,
         input.dossierId ?? null,
-        { amountCentimes: input.amountCentimes, cashCeilingCentimes: input.cashCeilingCentimes },
-        'المبلغ النقدي يتجاوز السقف المحدد في جدول التعريفة الساري.'
+        { warnings },
+        warnings.map((w) => w.messageAr).join(' ')
       );
     }
+    return { warnings };
   }
+
+  return { warnings: [] };
 }
 
 const ALLOWED_TRANSITIONS: Record<InstrumentStatus, InstrumentStatus[]> = {
-  recorded: ['in_hand', 'deposited', 'cancelled'],
-  in_hand: ['deposited', 'rejected', 'cancelled', 'opposed'],
+  recorded: ['in_hand', 'deposited', 'cleared', 'cancelled'],
+  in_hand: ['deposited', 'cleared', 'rejected', 'cancelled', 'opposed'],
   deposited: ['clearing', 'cleared', 'rejected', 'opposed'],
-  clearing: ['cleared', 'rejected', 'opposed'],
+  clearing: ['cleared', 'rejected', 'cancelled', 'opposed'],
   cleared: [],
-  rejected: ['deposited', 'cancelled'], // Sec. 6.3: Re-presentation allowed without deletion
+  rejected: ['deposited', 'cancelled'], // Sec. 6.3 / §8: Re-presentation or cancellation without deletion
   cancelled: [],
   opposed: ['rejected', 'cancelled'],
 };
@@ -143,6 +228,7 @@ const ALLOWED_TRANSITIONS: Record<InstrumentStatus, InstrumentStatus[]> = {
 export function validateInstrumentTransition(params: {
   accountCode: AccountCode;
   direction: InstrumentDirection;
+  kind?: InstrumentKind;
   fromStatus: InstrumentStatus;
   toStatus: InstrumentStatus;
   depositSlipId?: number | null;
@@ -161,31 +247,53 @@ export function validateInstrumentTransition(params: {
       params.accountCode,
       null,
       { from: params.fromStatus, to: params.toStatus },
-      `انتقال حالة الصك من (${params.fromStatus}) إلى (${params.toStatus}) غير مسموح.`
+      `انتقال حالة الأداة من (${params.fromStatus}) إلى (${params.toStatus}) غير مسموح.`
     );
   }
 
-  if (
-    params.direction === 'in' &&
-    (params.toStatus === 'deposited' || params.toStatus === 'clearing' || params.toStatus === 'cleared')
-  ) {
-    if (!params.depositSlipId) {
-      throw new DomainComplianceError(
-        'ERR_DEPOSIT_SLIP_REQUIRED',
-        params.accountCode,
-        null,
-        { toStatus: params.toStatus },
-        'الإيداع يتطلب قسيمة إيداع تحمل رمز الحساب الصحيح.'
-      );
-    }
-    if (params.depositSlipAccountCode && params.depositSlipAccountCode !== params.accountCode) {
-      throw new DomainComplianceError(
-        'ERR_DEPOSIT_SLIP_WRONG_ACCOUNT',
-        params.accountCode,
-        null,
-        { slipAccount: params.depositSlipAccountCode, instrumentAccount: params.accountCode },
-        `قسيمة الإيداع خاصة بحساب ${params.depositSlipAccountCode} ولا تصلح لحساب ${params.accountCode}.`
-      );
+  const directStatement = params.kind ? isDirectStatementKind(params.kind) : false;
+
+  if (params.direction === 'in') {
+    if (directStatement) {
+      if (params.toStatus === 'deposited' || params.toStatus === 'clearing' || params.toStatus === 'in_hand') {
+        throw new DomainComplianceError(
+          'ERR_DIRECT_TRANSFER_SKIPS_DEPOSIT_SLIP',
+          params.accountCode,
+          null,
+          { kind: params.kind, toStatus: params.toStatus },
+          'التحويل والدفع الإلكتروني ينتقلان من «مُبلَّغ» إلى «مرصود» مباشرة بسطر الكشف دون قسيمة إيداع.'
+        );
+      }
+    } else {
+      if (params.fromStatus === 'recorded' && params.toStatus === 'cleared') {
+        throw new DomainComplianceError(
+          'ERR_DEPOSIT_SLIP_REQUIRED',
+          params.accountCode,
+          null,
+          { toStatus: params.toStatus, kind: params.kind ?? null },
+          'الشيكات والنقد الوارد لا يُرصَد قبل إدراجه في قسيمة / وصل إيداع.'
+        );
+      }
+      if (params.toStatus === 'deposited' || params.toStatus === 'clearing' || params.toStatus === 'cleared') {
+        if (!params.depositSlipId) {
+          throw new DomainComplianceError(
+            'ERR_DEPOSIT_SLIP_REQUIRED',
+            params.accountCode,
+            null,
+            { toStatus: params.toStatus },
+            'الإيداع يتطلب قسيمة / وصل إيداع يحمل رمز الحساب الصحيح.'
+          );
+        }
+        if (params.depositSlipAccountCode && params.depositSlipAccountCode !== params.accountCode) {
+          throw new DomainComplianceError(
+            'ERR_DEPOSIT_SLIP_WRONG_ACCOUNT',
+            params.accountCode,
+            null,
+            { slipAccount: params.depositSlipAccountCode, instrumentAccount: params.accountCode },
+            `قسيمة الإيداع خاصة بحساب ${params.depositSlipAccountCode} ولا تصلح لحساب ${params.accountCode}.`
+          );
+        }
+      }
     }
   }
 
@@ -196,7 +304,7 @@ export function validateInstrumentTransition(params: {
         params.accountCode,
         null,
         {},
-        'لا يُعد الصك محصّلاً قبل ترحيل القيد المحاسبي وتاريخ التحصيل.'
+        'لا يُعد الصك أو التحويل محصّلاً قبل ترحيل القيد المحاسبي وتاريخ التحصيل.'
       );
     }
     if (params.matchedStatementLineAccountCode !== params.accountCode) {
@@ -226,7 +334,7 @@ export function validateInstrumentTransition(params: {
       params.accountCode,
       null,
       {},
-      'يجب توثيق سبب إلغاء الصك (يُستهلك الرقم ولا يُحذف).'
+      'يجب توثيق سبب الإلغاء (الأثر والقيد العكسي يبقيان دون حذف).'
     );
   }
 }
@@ -242,14 +350,17 @@ export interface ChequeDeadlineInfo {
 
 /**
  * Commercial Code Art. 501–503: 20d DZ, 30d MED/EU, 70d other.
- * Overdue cheques are flagged "خارج الأجل" and NEVER auto-cancelled (Art. 503).
+ * Applies ONLY to cheques (§8 line 122); overdue cheques are flagged "خارج الأجل" and NEVER auto-cancelled.
  */
 export function computeChequePresentationDeadline(
   issueDateIso: string,
   originZone: OriginZone,
   todayIso: string,
-  status: InstrumentStatus
-): ChequeDeadlineInfo {
+  status: InstrumentStatus,
+  kind: InstrumentKind = 'personal_cheque'
+): ChequeDeadlineInfo | null {
+  if (!isChequeKind(kind)) return null;
+
   const limitDays: 20 | 30 | 70 = originZone === 'DZ' ? 20 : originZone === 'MED_EU' ? 30 : 70;
   const issueMs = Date.parse(`${issueDateIso.slice(0, 10)}T00:00:00Z`);
   const todayMs = Date.parse(`${todayIso.slice(0, 10)}T00:00:00Z`);
