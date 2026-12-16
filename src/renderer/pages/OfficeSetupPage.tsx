@@ -8,6 +8,33 @@ import {
   triggerBlobDownload,
 } from '../utils/browserCryptoBackup';
 
+interface FirstBookDraft {
+  bookLabel: string;
+  seriesFrom: string;
+  seriesTo: string;
+  issuedAt: string;
+}
+
+const FirstBookFields: React.FC<{ account: AccountCode; value: FirstBookDraft; onChange: (value: FirstBookDraft) => void }> = ({ account, value, onChange }) => (
+  <fieldset className="rounded-lg border border-slate-300 p-3 space-y-2 text-xs">
+    <legend className="font-bold px-1">بيانات أول دفتر {account} كما هي في الدفتر</legend>
+    <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <label>تسمية الدفتر
+        <input required value={value.bookLabel} onChange={(e) => onChange({ ...value, bookLabel: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+      <label>من رقم
+        <input required type="number" min="1" step="1" value={value.seriesFrom} onChange={(e) => onChange({ ...value, seriesFrom: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+      <label>إلى رقم
+        <input required type="number" min="1" step="1" value={value.seriesTo} onChange={(e) => onChange({ ...value, seriesTo: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+      <label>تاريخ إصدار الدفتر
+        <input required type="date" value={value.issuedAt} onChange={(e) => onChange({ ...value, issuedAt: e.target.value })} className="w-full px-2 py-2 border rounded" />
+      </label>
+    </div>
+  </fieldset>
+);
+
 interface OfficeSetupPageProps {
   service: NotaryService;
   adapter: SqliteWasmAdapter;
@@ -30,23 +57,39 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
   const books = service.getChequeBooks();
   const sdcAcc = accounts.find((a) => a.code === 'SDC');
   const opnAcc = accounts.find((a) => a.code === 'OPN');
+  const sdcExistingBook = books.find((b) => b.accountCode === 'SDC');
+  const opnExistingBook = books.find((b) => b.accountCode === 'OPN');
 
   const [notaryName, setNotaryName] = useState(office?.notaryName ?? '');
   const [officeAddress, setOfficeAddress] = useState(office?.officeAddress ?? '');
   const [wilayaTreasury, setWilayaTreasury] = useState(office?.wilayaTreasury ?? '');
-  const [assujettiTva, setAssujettiTva] = useState(office?.assujettiTva ?? true);
+  const [assujettiTva, setAssujettiTva] = useState<boolean | null>(office?.assujettiTva ?? null);
 
   const [sdcNumber, setSdcNumber] = useState(sdcAcc?.accountNumber ?? '');
   const [sdcRef, setSdcRef] = useState(sdcAcc?.certificateRef ?? '');
   const [opnNumber, setOpnNumber] = useState(opnAcc?.accountNumber ?? '');
   const [opnRef, setOpnRef] = useState(opnAcc?.certificateRef ?? '');
+  const [sdcTitle, setSdcTitle] = useState(sdcAcc?.certificateTitle ?? '');
+  const [sdcOpenedAt, setSdcOpenedAt] = useState(sdcAcc?.openedAt ?? '');
+  const [sdcSignatory, setSdcSignatory] = useState(sdcAcc?.authorizedSignatory ?? '');
+  const [opnTitle, setOpnTitle] = useState(opnAcc?.certificateTitle ?? '');
+  const [opnOpenedAt, setOpnOpenedAt] = useState(opnAcc?.openedAt ?? '');
+  const [opnSignatory, setOpnSignatory] = useState(opnAcc?.authorizedSignatory ?? '');
+  const [sdcBook, setSdcBook] = useState<FirstBookDraft>({
+    bookLabel: sdcExistingBook?.bookLabel ?? '', seriesFrom: sdcExistingBook ? String(sdcExistingBook.seriesFrom) : '',
+    seriesTo: sdcExistingBook ? String(sdcExistingBook.seriesTo) : '', issuedAt: sdcExistingBook?.issuedAt ?? '',
+  });
+  const [opnBook, setOpnBook] = useState<FirstBookDraft>({
+    bookLabel: opnExistingBook?.bookLabel ?? '', seriesFrom: opnExistingBook ? String(opnExistingBook.seriesFrom) : '',
+    seriesTo: opnExistingBook ? String(opnExistingBook.seriesTo) : '', issuedAt: opnExistingBook?.issuedAt ?? '',
+  });
 
   // New Cheque Book
   const [bookAccount, setBookAccount] = useState<AccountCode>('SDC');
   const [bookLabel, setBookLabel] = useState('');
-  const [seriesFrom, setSeriesFrom] = useState('1051');
-  const [seriesTo, setSeriesTo] = useState('1100');
-  const [issuedAt, setIssuedAt] = useState(new Date().toISOString().slice(0, 10));
+  const [seriesFrom, setSeriesFrom] = useState('');
+  const [seriesTo, setSeriesTo] = useState('');
+  const [issuedAt, setIssuedAt] = useState('');
 
   // Oppose book inline state
   const [opposeBookId, setOpposeBookId] = useState<number | null>(null);
@@ -58,6 +101,7 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
   const handleSaveOffice = (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      if (assujettiTva === null) throw new Error('يجب تحديد وضعية الخضوع للرسم على القيمة المضافة.');
       service.setupOfficeAndAccounts({
         office: {
           notaryName,
@@ -68,31 +112,23 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
         sdcAccount: {
           code: 'SDC',
           accountNumber: sdcNumber,
-          certificateTitle: sdcAcc?.certificateTitle ?? `SDC — ${wilayaTreasury}`,
+          certificateTitle: sdcTitle,
           certificateRef: sdcRef,
-          openedAt: sdcAcc?.openedAt ?? new Date().toISOString().slice(0, 10),
-          authorizedSignatory: sdcAcc?.authorizedSignatory ?? notaryName,
+          openedAt: sdcOpenedAt,
+          authorizedSignatory: sdcSignatory,
+          certificateScanPath: sdcAcc?.certificateScanPath ?? null,
         },
         opnAccount: {
           code: 'OPN',
           accountNumber: opnNumber,
-          certificateTitle: opnAcc?.certificateTitle ?? `OPN — ${wilayaTreasury}`,
+          certificateTitle: opnTitle,
           certificateRef: opnRef,
-          openedAt: opnAcc?.openedAt ?? new Date().toISOString().slice(0, 10),
-          authorizedSignatory: opnAcc?.authorizedSignatory ?? notaryName,
+          openedAt: opnOpenedAt,
+          authorizedSignatory: opnSignatory,
+          certificateScanPath: opnAcc?.certificateScanPath ?? null,
         },
-        sdcFirstBook: {
-          bookLabel: 'دفتر SDC-01',
-          seriesFrom: 1001,
-          seriesTo: 1050,
-          issuedAt: '2026-01-15',
-        },
-        opnFirstBook: {
-          bookLabel: 'دفتر OPN-01',
-          seriesFrom: 2001,
-          seriesTo: 2050,
-          issuedAt: '2026-01-15',
-        },
+        sdcFirstBook: { ...sdcBook, seriesFrom: Number(sdcBook.seriesFrom), seriesTo: Number(sdcBook.seriesTo) },
+        opnFirstBook: { ...opnBook, seriesFrom: Number(opnBook.seriesFrom), seriesTo: Number(opnBook.seriesTo) },
         operatorName,
       });
       onRefresh();
@@ -201,14 +237,15 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
               className="w-full px-3 py-2 border border-slate-300 rounded-lg"
             />
           </label>
-          <label className="flex items-center gap-2 pt-5">
-            <input
-              type="checkbox"
-              checked={assujettiTva}
-              onChange={(e) => setAssujettiTva(e.target.checked)}
-              className="w-4 h-4"
-            />
-            <span className="text-slate-800 font-medium">المكتب خاضع للـ TVA (Assujetti TVA)</span>
+          <label className="space-y-1">
+            <span className="text-slate-600 block">وضعية الخضوع للـ TVA</span>
+            <select required value={assujettiTva === null ? '' : assujettiTva ? 'yes' : 'no'}
+              onChange={(e) => setAssujettiTva(e.target.value === '' ? null : e.target.value === 'yes')}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white">
+              <option value="">اختر الوضعية الحقيقية</option>
+              <option value="yes">خاضع للـ TVA</option>
+              <option value="no">غير خاضع للـ TVA</option>
+            </select>
           </label>
         </div>
 
@@ -237,6 +274,9 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
                 />
               </label>
             </div>
+            <label className="block">عنوان الشهادة <input required value={sdcTitle} onChange={(e) => setSdcTitle(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">تاريخ الفتح <input required type="date" value={sdcOpenedAt} onChange={(e) => setSdcOpenedAt(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">الموقّع المخوّل <input required value={sdcSignatory} onChange={(e) => setSdcSignatory(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
           </div>
 
           <div className="p-4 rounded-lg border border-indigo-200 bg-indigo-50/40 space-y-3 text-xs">
@@ -263,8 +303,13 @@ export const OfficeSetupPage: React.FC<OfficeSetupPageProps> = ({
                 />
               </label>
             </div>
+            <label className="block">عنوان الشهادة <input required value={opnTitle} onChange={(e) => setOpnTitle(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">تاريخ الفتح <input required type="date" value={opnOpenedAt} onChange={(e) => setOpnOpenedAt(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
+            <label className="block">الموقّع المخوّل <input required value={opnSignatory} onChange={(e) => setOpnSignatory(e.target.value)} className="w-full px-3 py-2 border rounded" /></label>
           </div>
         </div>
+        {!sdcExistingBook && <FirstBookFields account="SDC" value={sdcBook} onChange={setSdcBook} />}
+        {!opnExistingBook && <FirstBookFields account="OPN" value={opnBook} onChange={setOpnBook} />}
 
         <div className="flex justify-end">
           <button

@@ -24,7 +24,7 @@ export function validateNewChequeBook(
   existingBooks: ChequeBookRecord[],
   candidate: { accountCode: AccountCode; seriesFrom: number; seriesTo: number; bookLabel: string }
 ): ChequeBookCreationCheck {
-  if (!Number.isInteger(candidate.seriesFrom) || !Number.isInteger(candidate.seriesTo) || candidate.seriesFrom < 1 || candidate.seriesTo < candidate.seriesFrom) {
+  if (!Number.isSafeInteger(candidate.seriesFrom) || !Number.isSafeInteger(candidate.seriesTo) || candidate.seriesFrom < 1 || candidate.seriesTo < candidate.seriesFrom) {
     throw new DomainComplianceError(
       'ERR_INVALID_CHEQUE_SERIES',
       candidate.accountCode,
@@ -34,6 +34,11 @@ export function validateNewChequeBook(
     );
   }
 
+  if (!candidate.bookLabel.trim()) {
+    throw new DomainComplianceError('ERR_CHEQUE_BOOK_LABEL_REQUIRED', candidate.accountCode, null, {}, 'تسمية دفتر الصكوك إلزامية.');
+  }
+
+  let otherOverlap: ChequeBookCreationCheck['overlappingOtherAccountSeries'];
   for (const b of existingBooks) {
     const overlaps = candidate.seriesFrom <= b.seriesTo && candidate.seriesTo >= b.seriesFrom;
     if (overlaps && b.accountCode === candidate.accountCode) {
@@ -45,19 +50,14 @@ export function validateNewChequeBook(
         `تداخل مرفوض في ترقيم الدفتر داخل حساب ${candidate.accountCode} (${b.seriesFrom}..${b.seriesTo}).`
       );
     }
-    if (overlaps && b.accountCode !== candidate.accountCode) {
-      return {
-        crossAccountOverlapWarning: true,
-        overlappingOtherAccountSeries: {
-          accountCode: b.accountCode,
-          seriesFrom: b.seriesFrom,
-          seriesTo: b.seriesTo,
-        },
-      };
+    if (overlaps && b.accountCode !== candidate.accountCode && !otherOverlap) {
+      otherOverlap = { accountCode: b.accountCode, seriesFrom: b.seriesFrom, seriesTo: b.seriesTo };
     }
   }
 
-  return { crossAccountOverlapWarning: false };
+  return otherOverlap
+    ? { crossAccountOverlapWarning: true, overlappingOtherAccountSeries: otherOverlap }
+    : { crossAccountOverlapWarning: false };
 }
 
 export function validateOutgoingChequeFromBook(

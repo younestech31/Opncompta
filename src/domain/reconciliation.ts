@@ -28,6 +28,17 @@ export interface ReconciliationResult {
   disbursementsFrozen: boolean;
 }
 
+function safeCentimes(value: number, name: string, nonNegative = false): number {
+  if (!Number.isSafeInteger(value) || (nonNegative && value < 0)) {
+    throw new Error(`Invalid reconciliation centimes: ${name}`);
+  }
+  return value;
+}
+
+function checkedSum(values: number[]): number {
+  return values.reduce((total, value) => safeCentimes(total + value, 'calculated balance'), 0);
+}
+
 /**
  * Section 2.3 & Section 11 SDC monthly reconciliation equation:
  * Bank Statement + Deposited-In-Transit - Uncashed Outgoing
@@ -37,13 +48,15 @@ export interface ReconciliationResult {
  * (Deposited incoming cheques not yet cleared are tracked separately in transit and excluded from Treasury cash.)
  */
 export function computeSdcReconciliation(input: SdcReconciliationInputs): ReconciliationResult {
-  const expected =
-    input.suspendedDepositsCentimes +
-    input.taxVerifiedAwaitingRefundCentimes +
-    (input.unallocatedSdcCentimes ?? 0) +
-    input.uncashedOutgoingChequesCentimes;
-
-  const discrepancy = input.statementBalanceCentimes - expected;
+  safeCentimes(input.statementBalanceCentimes, 'statement balance');
+  safeCentimes(input.depositedNotClearedIncomingCentimes, 'incoming in transit', true);
+  const expected = checkedSum([
+    safeCentimes(input.suspendedDepositsCentimes, 'suspended deposits', true),
+    safeCentimes(input.taxVerifiedAwaitingRefundCentimes, 'tax verified deposits', true),
+    safeCentimes(input.unallocatedSdcCentimes ?? 0, 'unallocated deposits', true),
+    safeCentimes(input.uncashedOutgoingChequesCentimes, 'uncashed outgoing', true),
+  ]);
+  const discrepancy = safeCentimes(input.statementBalanceCentimes - expected, 'discrepancy');
   const isDeficit = input.statementBalanceCentimes < expected;
 
   return {
@@ -67,9 +80,13 @@ export function computeSdcReconciliation(input: SdcReconciliationInputs): Reconc
  *   Expected Statement = OPN_TREASURY Ledger Balance + Uncashed Outgoing OPN Cheques
  */
 export function computeOpnReconciliation(input: OpnReconciliationInputs): ReconciliationResult {
-  const expected = input.opnLedgerBalanceCentimes + input.uncashedOutgoingChequesCentimes;
-
-  const discrepancy = input.statementBalanceCentimes - expected;
+  safeCentimes(input.statementBalanceCentimes, 'statement balance');
+  safeCentimes(input.depositedNotClearedIncomingCentimes, 'incoming in transit', true);
+  const expected = checkedSum([
+    safeCentimes(input.opnLedgerBalanceCentimes, 'ledger balance'),
+    safeCentimes(input.uncashedOutgoingChequesCentimes, 'uncashed outgoing', true),
+  ]);
+  const discrepancy = safeCentimes(input.statementBalanceCentimes - expected, 'discrepancy');
   const isDeficit = input.statementBalanceCentimes < expected;
 
   return {

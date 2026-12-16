@@ -50,3 +50,18 @@ describe('Dual Treasury Reconciliation Equations (Sec. 2.3 & Sec. 11)', () => {
     expect(opnDeficit.disbursementsFrozen).toBe(true);
   });
 });
+
+describe('reconciliation precision safeguards', () => {
+  it('rejects unsafe sums and malformed input rather than reporting a potentially false balance', () => {
+    const base = { statementBalanceCentimes: 0, suspendedDepositsCentimes: 0,
+      taxVerifiedAwaitingRefundCentimes: 0, depositedNotClearedIncomingCentimes: 0,
+      uncashedOutgoingChequesCentimes: 0 };
+    expect(() => computeSdcReconciliation({ ...base, suspendedDepositsCentimes: Number.MAX_SAFE_INTEGER, uncashedOutgoingChequesCentimes: 1 })).toThrow();
+    expect(() => computeSdcReconciliation({ ...base, suspendedDepositsCentimes: -1 })).toThrow();
+    expect(() => computeSdcReconciliation({ ...base, statementBalanceCentimes: Number.NaN })).toThrow();
+    expect(() => computeOpnReconciliation({ statementBalanceCentimes: Number.MIN_SAFE_INTEGER, opnLedgerBalanceCentimes: 1,
+      depositedNotClearedIncomingCentimes: 0, uncashedOutgoingChequesCentimes: 0 })).toThrow();
+    expect(computeOpnReconciliation({ statementBalanceCentimes: -5, opnLedgerBalanceCentimes: -5,
+      depositedNotClearedIncomingCentimes: 0, uncashedOutgoingChequesCentimes: 0 }).isBalanced).toBe(true);
+  });
+});

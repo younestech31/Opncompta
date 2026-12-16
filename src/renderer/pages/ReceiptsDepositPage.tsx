@@ -40,24 +40,24 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
   const [dossierId, setDossierId] = useState<string>(dossiers[0]?.id ? String(dossiers[0].id) : '');
   const [partyId, setPartyId] = useState<string>(parties[0]?.id ? String(parties[0].id) : '');
   const [instrumentNumber, setInstrumentNumber] = useState('');
-  const [drawerBank, setDrawerBank] = useState('البنك الوطني الجزائري BNA');
-  const [amountDzd, setAmountDzd] = useState('250000');
+  const [drawerBank, setDrawerBank] = useState('');
+  const [amountDzd, setAmountDzd] = useState('');
   const [issueDate, setIssueDate] = useState(new Date().toISOString().slice(0, 10));
   const [isMixed, setIsMixed] = useState(false);
 
   // Deposit slip state
   const [slipAccount, setSlipAccount] = useState<AccountCode>('SDC');
-  const [slipNumber, setSlipNumber] = useState(`SLIP-${new Date().toISOString().slice(0, 10)}-${Math.floor(Math.random() * 900 + 100)}`);
+  const [slipNumber, setSlipNumber] = useState('');
   const [selectedForSlip, setSelectedForSlip] = useState<number[]>([]);
 
   // OPN Receipt creation state
-  const [recNumber, setRecNumber] = useState(`REC-OPN-${Date.now().toString().slice(-6)}`);
+  const [recNumber, setRecNumber] = useState('');
   const [recStatus, setRecStatus] = useState<ReceiptStatus>('draft');
   const [recDossierId, setRecDossierId] = useState<string>(dossiers[0]?.id ? String(dossiers[0].id) : '');
   const [recPartyId, setRecPartyId] = useState<string>(parties[0]?.id ? String(parties[0].id) : '');
   const [recActType, setRecActType] = useState('vente_ancien');
   const [recTaxProfile, setRecTaxProfile] = useState<TaxProfile>('ancien');
-  const [recPrixDzd, setRecPrixDzd] = useState('2000000');
+  const [recPrixDzd, setRecPrixDzd] = useState('');
   const [recDisbDzd, setRecDisbDzd] = useState('0');
   const [recPaidCash, setRecPaidCash] = useState(false);
   const [recIsArt6, setRecIsArt6] = useState(false);
@@ -67,8 +67,8 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
   const [refundDossierId, setRefundDossierId] = useState<string>(dossiers[0]?.id ? String(dossiers[0].id) : '');
   const [refundBookId, setRefundBookId] = useState<string>(books[0]?.id ? String(books[0].id) : '');
   const [refundPayee, setRefundPayee] = useState(parties[0]?.fullName ?? '');
-  const [refundAmountDzd, setRefundAmountDzd] = useState('10000');
-  const [refundDocRef, setRefundDocRef] = useState('ANNUL-ART6-2026');
+  const [refundAmountDzd, setRefundAmountDzd] = useState('');
+  const [refundDocRef, setRefundDocRef] = useState('');
 
   const depositable = instruments.filter(
     (i) => i.accountCode === slipAccount && i.direction === 'in' && (i.status === 'recorded' || i.status === 'in_hand' || i.status === 'rejected')
@@ -87,7 +87,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
         partyId: Number(partyId),
         sdcDepositKind: accountCode === 'SDC' ? sdcDepositKind : undefined,
         opnIntakeTarget: accountCode === 'OPN' ? opnTarget : undefined,
-        instrumentNumber: instrumentNumber || `${kind.toUpperCase()}-${Date.now().toString().slice(-4)}`,
+        instrumentNumber,
         drawerBank,
         drawerName: party?.fullName ?? 'الزبون',
         payeeName: office?.notaryName ?? 'الموثق',
@@ -303,6 +303,7 @@ export const ReceiptsDepositPage: React.FC<ReceiptsDepositPageProps> = ({
               <span className="text-slate-600 block">رقم الصك / المرجع</span>
               <input
                 type="text"
+                required
                 value={instrumentNumber}
                 onChange={(e) => setInstrumentNumber(e.target.value)}
                 placeholder="BNA-102930"

@@ -34,7 +34,7 @@ export async function encryptBytesForBrowserBackup(sqliteBytes: Uint8Array, pass
   const cipherBuffer = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: iv.buffer as ArrayBuffer },
     key,
-    sqliteBytes.buffer as ArrayBuffer
+    Uint8Array.from(sqliteBytes).buffer
   );
   const cipherBytes = new Uint8Array(cipherBuffer);
 
@@ -72,7 +72,7 @@ export function triggerBlobDownload(bytes: Uint8Array | string, filename: string
   const blob =
     typeof bytes === 'string'
       ? new Blob([bytes], { type: mimeType })
-      : new Blob([bytes.buffer as ArrayBuffer], { type: mimeType });
+      : new Blob([Uint8Array.from(bytes).buffer], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -1,20 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BetterSqliteAdapter } from '../db/adapters/betterSqliteAdapter';
-
-let dbAdapter: BetterSqliteAdapter | null = null;
-
-function getOrCreateSqlCipherKey(userDataDir: string): string {
-  const keyFile = path.join(userDataDir, '.db_key.hex');
-  if (fs.existsSync(keyFile)) {
-    return fs.readFileSync(keyFile, 'utf8').trim();
-  }
-  const key = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(keyFile, key, { mode: 0o600 });
-  return key;
-}
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -37,12 +23,9 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
-  const userDataDir = app.getPath('userData');
-  const dbPath = path.join(userDataDir, 'notary_treasury.sqlite');
-  const cipherKeyHex = getOrCreateSqlCipherKey(userDataDir);
-
-  dbAdapter = new BetterSqliteAdapter({ filePath: dbPath, sqlCipherKeyHex: cipherKeyHex });
-  dbAdapter.initSchema();
+  // No production database is opened in preview mode. The legacy Main database
+  // and key file are left untouched until explicit inventory and safe migration.
+  // A verified SQLCipher-backed production path does not exist yet.
 
   // HTML/Chromium output is not an acceptable official document engine.
   // Preserve the IPC contract but block it until an audited replacement exists.
@@ -75,6 +58,5 @@ void app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  dbAdapter?.close();
   app.quit();
 });

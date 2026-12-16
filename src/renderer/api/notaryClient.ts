@@ -1,4 +1,4 @@
-import { flushIndexedDbSnapshots, SqliteWasmAdapter } from '../../db/adapters/sqliteWasmAdapter';
+import { SqliteWasmAdapter } from '../../db/adapters/sqliteWasmAdapter';
 import { NotaryService } from '../../db/repositories/notaryService';
 import { initializeOfficeBaseline } from '../../db/seed/initializeOfficeBaseline';
 
@@ -24,7 +24,7 @@ export interface NotaryClientContext {
 export async function initializeNotaryClient(): Promise<NotaryClientContext> {
   const adapter = await SqliteWasmAdapter.create({ wasmUrl: '/sql-wasm.wasm' });
   initializeOfficeBaseline(adapter);
-  await flushIndexedDbSnapshots();
+  await adapter.flushPersistence();
   const service = new NotaryService(adapter);
   return { adapter, service };
 }

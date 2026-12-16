@@ -4,7 +4,7 @@ export interface RunResult {
 }
 
 export interface SqliteDb {
-  readonly mode: 'sqlcipher' | 'wasm_preview';
+  readonly mode: 'sqlcipher' | 'wasm_preview' | 'sqlite_unencrypted';
   exec(sql: string): void;
   run(sql: string, params?: unknown[]): RunResult;
   get<T = Record<string, unknown>>(sql: string, params?: unknown[]): T | undefined;

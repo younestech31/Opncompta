@@ -44,6 +44,42 @@ export function assertSdcDepositKindAllowedInV1(kind: string): asserts kind is S
   }
 }
 
+export function validateTaxClearanceDoc(input: TaxClearanceDocInput): void {
+  if (typeof input.hasDebt !== 'boolean') {
+    throw new DomainComplianceError('ERR_TAX_DOC_INCONSISTENT', 'SDC', null, {}, 'يجب تحديد وجود الدين من عدمه.');
+  }
+  if (!input.taxOfficeName.trim() || !input.documentRef.trim() || !input.issuedDate.trim()) {
+    throw new DomainComplianceError(
+      'ERR_TAX_CLEARANCE_DOC_INCOMPLETE',
+      'SDC',
+      null,
+      { taxDoc: input },
+      'وثيقة الوضعية الجبائية يجب أن تسمّي القباضة والمرجع والتاريخ.'
+    );
+  }
+
+  assertNonNegativeCentimes(input.verifiedDebtCentimes, 'verifiedDebtCentimes');
+
+  if (!input.hasDebt && input.verifiedDebtCentimes > 0) {
+    throw new DomainComplianceError(
+      'ERR_TAX_DOC_INCONSISTENT',
+      'SDC',
+      null,
+      { taxDoc: input },
+      'لا يمكن وجود مبلغ دين مع اختيار "لا دين".'
+    );
+  }
+  if (input.hasDebt && input.verifiedDebtCentimes === 0) {
+    throw new DomainComplianceError(
+      'ERR_TAX_DOC_INCONSISTENT',
+      'SDC',
+      null,
+      { taxDoc: input },
+      'عند وجود دين جبائي يجب إدخال مبلغ أكبر من الصفر.'
+    );
+  }
+}
+
 /**
  * Section 3.2 SDC settlement calculation — 4 authoritative cases:
  * 1) No debt: 0 tax cheque, full deposit refunded to client.
@@ -92,36 +128,7 @@ export function computeSdcSettlement(params: {
     );
   }
 
-  if (!params.taxDoc.taxOfficeName.trim() || !params.taxDoc.documentRef.trim() || !params.taxDoc.issuedDate.trim()) {
-    throw new DomainComplianceError(
-      'ERR_TAX_CLEARANCE_DOC_INCOMPLETE',
-      'SDC',
-      null,
-      { taxDoc: params.taxDoc },
-      'وثيقة الوضعية الجبائية يجب أن تسمّي القباضة والمرجع والتاريخ.'
-    );
-  }
-
-  assertNonNegativeCentimes(params.taxDoc.verifiedDebtCentimes, 'verifiedDebtCentimes');
-
-  if (!params.taxDoc.hasDebt && params.taxDoc.verifiedDebtCentimes > 0) {
-    throw new DomainComplianceError(
-      'ERR_TAX_DOC_INCONSISTENT',
-      'SDC',
-      null,
-      { taxDoc: params.taxDoc },
-      'لا يمكن وجود مبلغ دين مع اختيار "لا دين".'
-    );
-  }
-  if (params.taxDoc.hasDebt && params.taxDoc.verifiedDebtCentimes === 0) {
-    throw new DomainComplianceError(
-      'ERR_TAX_DOC_INCONSISTENT',
-      'SDC',
-      null,
-      { taxDoc: params.taxDoc },
-      'عند وجود دين جبائي يجب إدخال مبلغ أكبر من الصفر.'
-    );
-  }
+  validateTaxClearanceDoc(params.taxDoc);
 
   const deposit = params.depositAmountCentimes;
   const debt = params.taxDoc.hasDebt ? params.taxDoc.verifiedDebtCentimes : 0;
